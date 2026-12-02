@@ -1,0 +1,6 @@
+{
+  "name": "Deckcraft",
+  "description": "Interactive zero-to-hero DJ academy and dual-deck mixing studio teaching beatmatching, looping, and EQ control with real-time Web Audio synthesis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

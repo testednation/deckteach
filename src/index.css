@@ -1,0 +1,134 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0B0D12;
+    color: #E8ECF4;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Studio hardware fader styling */
+input[type="range"].dj-fader-h {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].dj-fader-h::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #07090D;
+  border: 1px solid #232938;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+input[type="range"].dj-fader-h::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 36px;
+  margin-top: -16px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #3A4254 0%, #242A38 48%, #1A1F2B 52%, #2B3242 100%);
+  border: 1px solid #4A5468;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  transition: border-color 150ms ease, transform 120ms ease;
+}
+
+input[type="range"].dj-fader-h:hover::-webkit-slider-thumb,
+input[type="range"].dj-fader-h:focus-visible::-webkit-slider-thumb {
+  border-color: #94A3B8;
+}
+
+input[type="range"].dj-fader-h::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #07090D;
+  border: 1px solid #232938;
+}
+
+input[type="range"].dj-fader-h::-moz-range-thumb {
+  width: 24px;
+  height: 36px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #3A4254 0%, #242A38 48%, #1A1F2B 52%, #2B3242 100%);
+  border: 1px solid #4A5468;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.7);
+}
+
+/* Lesson tutorial spotlight ring */
+@keyframes tutorial-spotlight {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.9), 0 0 18px rgba(56, 189, 248, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.95), 0 0 24px rgba(245, 158, 11, 0.45);
+  }
+}
+
+.tutorial-highlight {
+  animation: tutorial-spotlight 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-highlight {
+    animation: none;
+    box-shadow: 0 0 0 2px #38BDF8;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0B0D12;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #252B3B;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3B445B;
+}
+
+/* Mobile safe-area inset & coarse-pointer touch fader ergonomics */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (pointer: coarse) {
+  input[type="range"].dj-fader-h::-webkit-slider-thumb {
+    width: 30px;
+    height: 44px;
+    margin-top: -19px;
+  }
+
+  input[type="range"].dj-fader-h::-moz-range-thumb {
+    width: 30px;
+    height: 44px;
+  }
+}
+
