@@ -209,3 +209,13 @@ export function areKeysCompatible(keyA: string, keyB: string): boolean {
   }
   return numA === numB;
 }
+
+/** Shifts a Camelot key by N semitones using exact Circle-of-Fifths math (+7 steps per semitone) */
+export function shiftCamelotKey(camelotKey: string, semitones: number): string {
+  if (!camelotKey || camelotKey === '—' || semitones === 0) return camelotKey;
+  const num = parseInt(camelotKey, 10);
+  const mode = camelotKey.slice(-1);
+  if (Number.isNaN(num) || (mode !== 'A' && mode !== 'B')) return camelotKey;
+  const shifted = ((((num - 1 + semitones * 7) % 12) + 12) % 12) + 1;
+  return `${shifted}${mode}`;
+}

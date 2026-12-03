@@ -37,6 +37,7 @@ const MIXER_KEYS: ShortcutRow[] = [
   { keys: ['←', '→'], action: 'Glide Crossfader Left (Deck A) / Right (Deck B)' },
   { keys: ['C'], action: 'Snap Crossfader to Center (50/50 Blend)' },
   { keys: ['Shift', '1–6'], action: 'Trigger Performance Sampler Pads (Riser, Sub Drop, Horn, Siren, Spinback, Build)' },
+  { keys: ['G'], action: 'Open / Close Zero-to-Hero Tutorial Guide & DJ Glossary' },
   { keys: ['H'], action: 'Toggle Feature Infotips & Shortcut Overlay' },
   { keys: ['?'], action: 'Open / Close This Keyboard Shortcuts Map' }
 ];

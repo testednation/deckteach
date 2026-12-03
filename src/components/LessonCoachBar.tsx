@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Award, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, HelpCircle, RotateCcw, Sparkles } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Award, BookOpen, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, HelpCircle, RotateCcw, Sparkles } from 'lucide-react';
 import { CURRICULUM } from '../data/curriculum';
+import { getChapterGuideByModuleId, getTermById } from '../data/glossary';
 import { LessonModule, LessonStep, StepEvaluation } from '../types/dj';
 
 interface LessonCoachBarProps {
@@ -19,6 +20,7 @@ interface LessonCoachBarProps {
   onNextStep: () => void;
   onResetModule: () => void;
   onSwitchToSandbox: () => void;
+  onOpenGuide: (tab: 'roadmap' | 'glossary', termId?: string) => void;
 }
 
 function getRankTitle(completedCount: number): string {
@@ -45,10 +47,21 @@ export const LessonCoachBar: React.FC<LessonCoachBarProps> = ({
   onSelectModule,
   onNextStep,
   onResetModule,
-  onSwitchToSandbox
+  onSwitchToSandbox,
+  onOpenGuide
 }) => {
   const [showHint, setShowHint] = useState(false);
+  const [showTerms, setShowTerms] = useState(false);
   const [mobileCollapsed, setMobileCollapsed] = useState(false);
+
+  const chapterGuide = useMemo(() => getChapterGuideByModuleId(currentModule.id), [currentModule.id]);
+  const chapterTerms = useMemo(
+    () =>
+      (chapterGuide?.termIds || [])
+        .map((id) => getTermById(id))
+        .filter((t): t is NonNullable<typeof t> => Boolean(t)),
+    [chapterGuide]
+  );
 
   const rank = getRankTitle(completedModuleIds.length);
   const needsHold = (currentStep.holdSeconds || 0) > 0;
@@ -89,8 +102,8 @@ export const LessonCoachBar: React.FC<LessonCoachBarProps> = ({
           })}
         </div>
 
-        {/* Unboxed Progress Metadata + Mobile Collapse Toggle */}
-        <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto text-[11px] sm:text-xs text-slate-400 whitespace-nowrap shrink-0">
+        {/* Unboxed Progress Metadata + Guide & Mobile Collapse */}
+        <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto text-[11px] sm:text-xs text-slate-400 whitespace-nowrap shrink-0">
           <div className="flex items-center gap-2">
             <span className="font-medium text-slate-200">{rank}</span>
             <span aria-hidden="true">·</span>
@@ -100,15 +113,25 @@ export const LessonCoachBar: React.FC<LessonCoachBarProps> = ({
               {completedModuleIds.length}/{CURRICULUM.length}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setMobileCollapsed((c) => !c)}
-            aria-label={mobileCollapsed ? 'Expand lesson coach' : 'Collapse lesson coach'}
-            className="sm:hidden min-h-[34px] px-2 py-1 rounded-lg border border-[#262E42] bg-[#141925] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
-          >
-            <span>{mobileCollapsed ? 'Coach' : 'Hide'}</span>
-            {mobileCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onOpenGuide('roadmap')}
+              className="min-h-[34px] sm:min-h-0 px-2.5 py-1 rounded-lg sm:rounded-md border border-[#262E42] bg-[#141925] text-[11px] font-medium text-sky-300 hover:text-white hover:border-sky-400/60 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>01–08 Guide</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileCollapsed((c) => !c)}
+              aria-label={mobileCollapsed ? 'Expand lesson coach' : 'Collapse lesson coach'}
+              className="sm:hidden min-h-[34px] px-2 py-1 rounded-lg border border-[#262E42] bg-[#141925] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
+            >
+              <span>{mobileCollapsed ? 'Coach' : 'Hide'}</span>
+              {mobileCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -200,11 +223,59 @@ export const LessonCoachBar: React.FC<LessonCoachBarProps> = ({
             </div>
 
             <h2 className="mt-1 font-display text-base sm:text-[17px] font-semibold text-slate-100 leading-snug">
+              <span className="font-mono text-sky-400 mr-1.5 tabular-nums">
+                {currentModule.number}.{stepIndex + 1}
+              </span>
               {currentStep.title}
             </h2>
             <p className="mt-0.5 text-[13px] text-slate-300 leading-relaxed max-w-3xl">
               {currentStep.instruction}
             </p>
+
+            {/* Quick Inline Terminology Access for Active Chapter */}
+            {chapterTerms.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowTerms((v) => !v)}
+                  className="text-sky-400 hover:text-sky-300 font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>{showTerms ? 'Hide Lesson Terms' : `Lesson Terms (${chapterTerms.length})`}</span>
+                </button>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-400">
+                  {chapterTerms.map((term, i) => (
+                    <React.Fragment key={term.id}>
+                      {i > 0 && <span aria-hidden="true" className="text-slate-600">/</span>}
+                      <button
+                        type="button"
+                        onClick={() => onOpenGuide('glossary', term.id)}
+                        className="hover:text-sky-300 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition-colors cursor-pointer"
+                      >
+                        {term.term.split('(')[0].trim()}
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {showTerms && chapterTerms.length > 0 && (
+              <div className="mt-2.5 pt-2.5 border-t border-[#1E2432] max-w-3xl">
+                <dl className="divide-y divide-[#1C2230]">
+                  {chapterTerms.map((term) => (
+                    <div key={term.id} className="py-1.5 grid grid-cols-1 sm:grid-cols-[185px_1fr] gap-0.5 sm:gap-3 text-xs">
+                      <dt className="font-semibold text-slate-100">
+                        <span className="font-mono text-sky-400/80 mr-1.5">{term.number}.</span>
+                        {term.term}
+                      </dt>
+                      <dd className="text-slate-300 leading-relaxed">{term.shortDef}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
 
             {showHint && (
               <p className="mt-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2 max-w-2xl">

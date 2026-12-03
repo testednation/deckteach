@@ -1,31 +1,82 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, FolderOpen, HelpCircle, Keyboard, Pause, Play, RotateCcw, Sliders, Sparkles } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  BookOpen,
+  Disc3,
+  FolderOpen,
+  HelpCircle,
+  Keyboard,
+  Pause,
+  Play,
+  RotateCcw,
+  Sliders,
+  Sparkles
+} from 'lucide-react';
 import { djEngine } from './audio/DJEngine';
+import { midiBridge, MidiDeviceInfo, MidiMessageEvent } from './audio/midiController';
 import { estimateBpmFromBuffer } from './audio/synthGenerator';
 import { DeckUnit } from './components/DeckUnit';
 import { DualWaveformDisplay } from './components/DualWaveformDisplay';
 import { InfotipProvider } from './components/Infotip';
 import { LessonCoachBar } from './components/LessonCoachBar';
 import { MixerUnit } from './components/MixerUnit';
-import { PerformanceRack } from './components/PerformanceRack';
+import { PerformanceRack, StudioRackTab } from './components/PerformanceRack';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TrackCrateDrawer } from './components/TrackCrateDrawer';
+import { GuideTab, TutorialGuideModal } from './components/TutorialGuideModal';
 import { CURRICULUM } from './data/curriculum';
-import { BUILT_IN_TRACKS, SAMPLER_PADS } from './data/tracks';
+import { DAILY_DRILLS, DailyDrill, SEQUENCER_PRESETS } from './data/drills';
+import { areKeysCompatible, BUILT_IN_TRACKS, SAMPLER_PADS, shiftCamelotKey } from './data/tracks';
 import {
   AppMode,
   DeckId,
   DeckState,
   FXState,
+  GigReport,
   LessonActionFlags,
   LiveTelemetry,
+  MidiActionId,
+  MidiMapping,
   MixerState,
   SamplerPadId,
+  SequencerState,
+  StemName,
   TrackMeta,
   WaveformData
 } from './types/dj';
 
 const STORAGE_KEY_PROGRESS = 'deckcraft_completed_modules_v1';
+const STORAGE_KEY_HOTCUES = 'deckcraft_hotcues_v1';
+const STORAGE_KEY_SETLIST = 'deckcraft_setlist_v1';
+const STORAGE_KEY_DRILLS = 'deckcraft_drills_v1';
+const STORAGE_KEY_MIDI = 'deckcraft_midi_v1';
+
+function loadSavedHotCues(trackId: string): (number | null)[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_HOTCUES);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, (number | null)[]>;
+      const list = parsed[trackId];
+      if (Array.isArray(list) && list.length === 4) {
+        return list.map((v) => (typeof v === 'number' ? v : null));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [null, null, null, null];
+}
+
+function persistHotCues(trackId: string, cues: (number | null)[]) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_HOTCUES);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, (number | null)[]>) : {};
+    parsed[trackId] = cues;
+    localStorage.setItem(STORAGE_KEY_HOTCUES, JSON.stringify(parsed));
+  } catch {
+    // ignore
+  }
+}
 
 function createInitialDeck(id: DeckId, track: TrackMeta): DeckState {
   return {
@@ -36,7 +87,7 @@ function createInitialDeck(id: DeckId, track: TrackMeta): DeckState {
     effectiveBpm: track.bpm,
     nudgeAmount: 0,
     cuePoint: 0,
-    hotCues: [null, null, null, null],
+    hotCues: loadSavedHotCues(track.id),
     loopActive: false,
     loopBeats: 4,
     loopStart: 0,
@@ -48,7 +99,12 @@ function createInitialDeck(id: DeckId, track: TrackMeta): DeckState {
     killMid: false,
     killLow: false,
     filter: 0,
-    volume: 0.9
+    volume: 0.9,
+    stems: { drums: true, bass: true, synth: true, hats: true },
+    slipMode: false,
+    keyShift: 0,
+    cuePfl: false,
+    isBraking: false
   };
 }
 
@@ -77,7 +133,8 @@ const INITIAL_TELEMETRY: LiveTelemetry = {
   masterVuR: 0,
   bpmDelta: 0,
   phaseOffset: 0,
-  phaseErrorPct: 0
+  phaseErrorPct: 0,
+  sequencerStep: -1
 };
 
 const EMPTY_ACTION_FLAGS: LessonActionFlags = {
@@ -90,7 +147,6 @@ const EMPTY_ACTION_FLAGS: LessonActionFlags = {
   triggeredSampler: false
 };
 
-/** Play a subtle studio confirmation chime using Web Audio when passing a tutorial step */
 function playStepChime() {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -112,7 +168,7 @@ function playStepChime() {
     });
     window.setTimeout(() => ctx.close().catch(() => {}), 700);
   } catch {
-    // ignore if audio blocked
+    // ignore
   }
 }
 
@@ -129,11 +185,15 @@ export default function App() {
 
   const [mixer, setMixer] = useState<MixerState>({
     crossfader: 0,
+    crossfaderCurve: 'blend',
+    cueMix: 'stereo',
+    autoFadeActive: false,
     masterVolume: 0.85,
     masterMuted: false
   });
 
   const [telemetry, setTelemetry] = useState<LiveTelemetry>(INITIAL_TELEMETRY);
+  const [blindMode, setBlindMode] = useState(false);
 
   // Academy curriculum state
   const [moduleIndex, setModuleIndex] = useState(0);
@@ -154,14 +214,33 @@ export default function App() {
     return [];
   });
 
-  // UI Overlays & Helpers
+  // UI Overlays & Responsive Helpers
   const [infotipsEnabled, setInfotipsEnabled] = useState(true);
   const [inspectAllShortcuts, setInspectAllShortcuts] = useState(false);
   const [crateOpen, setCrateOpen] = useState(false);
   const [crateTargetDeck, setCrateTargetDeck] = useState<DeckId | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideTab, setGuideTab] = useState<GuideTab>('roadmap');
+  const [guideFocusTermId, setGuideFocusTermId] = useState<string | null>(null);
   const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
   const [mobilePanel, setMobilePanel] = useState<'A' | 'mixer' | 'B' | 'fx'>('A');
+  const [studioTab, setStudioTab] = useState<StudioRackTab>('fx');
+  const [isPhoneLandscape, setIsPhoneLandscape] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1279px) and (orientation: landscape) and (max-height: 540px)');
+    const update = () => setIsPhoneLandscape(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+
+  const handleOpenGuide = useCallback((tab: GuideTab, termId?: string) => {
+    setGuideTab(tab);
+    setGuideFocusTermId(termId ?? null);
+    setGuideOpen(true);
+  }, []);
 
   // Live Beat FX, Sampler Pads & Master Mix Recorder state
   const [fx, setFx] = useState<FXState>({
@@ -177,11 +256,91 @@ export default function App() {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
 
-  // Refs for fresh state inside rAF and keyboard handlers
+  // 8-Step Drum Sequencer state
+  const [sequencer, setSequencer] = useState<SequencerState>({
+    playing: false,
+    volume: 0.72,
+    steps: {
+      kick: [...SEQUENCER_PRESETS[0].steps.kick],
+      clap: [...SEQUENCER_PRESETS[0].steps.clap],
+      hat: [...SEQUENCER_PRESETS[0].steps.hat],
+      rim: [...SEQUENCER_PRESETS[0].steps.rim]
+    }
+  });
+
+  // Gig Mode Live Transition Grader state
+  const [gigActive, setGigActive] = useState(false);
+  const [gigSecondsLeft, setGigSecondsLeft] = useState(60);
+  const [gigReport, setGigReport] = useState<GigReport | null>(null);
+  const gigAccumRef = useRef({
+    samples: 0,
+    bothPlayingSamples: 0,
+    bpmSum: 0,
+    phaseSum: 0,
+    bassClaritySum: 0,
+    harmonicSum: 0,
+    minX: 1,
+    maxX: 0
+  });
+
+  // Daily Timed DJ Drills state
+  const [activeDrillId, setActiveDrillId] = useState<string | null>(null);
+  const [drillSecondsLeft, setDrillSecondsLeft] = useState(0);
+  const [drillStatusMessage, setDrillStatusMessage] = useState<string | null>(null);
+  const [completedDrills, setCompletedDrills] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_DRILLS);
+      if (raw) return new Set(JSON.parse(raw) as string[]);
+    } catch {
+      // ignore
+    }
+    return new Set();
+  });
+
+  // Setlist Planner & Demo DJ Transition state
+  const [setlistIds, setSetlistIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_SETLIST);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length > 0) return arr;
+      }
+    } catch {
+      // ignore
+    }
+    return BUILT_IN_TRACKS.slice(0, 5).map((t) => t.id);
+  });
+  const [demoActive, setDemoActive] = useState(false);
+  const [demoCaption, setDemoCaption] = useState<string | null>(null);
+  const demoTimersRef = useRef<number[]>([]);
+
+  // Web MIDI Controller Bridge state
+  const [midiSupported] = useState(() => midiBridge.isSupported());
+  const [midiConnected, setMidiConnected] = useState(false);
+  const [midiDevices, setMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  const [midiError, setMidiError] = useState<string | null>(null);
+  const [midiLearningAction, setMidiLearningAction] = useState<MidiActionId | null>(null);
+  const [lastMidiMessage, setLastMidiMessage] = useState<MidiMessageEvent | null>(null);
+  const [midiMapping, setMidiMapping] = useState<MidiMapping>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_MIDI);
+      if (raw) return JSON.parse(raw) as MidiMapping;
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  // Auto-crossfade animation ref
+  const autoFadeRafRef = useRef<number | null>(null);
+
+  // Refs for fresh state inside rAF, timers, MIDI, and keyboard handlers
   const decksRef = useRef(decks);
   decksRef.current = decks;
   const mixerRef = useRef(mixer);
   mixerRef.current = mixer;
+  const fxRef = useRef(fx);
+  fxRef.current = fx;
   const tracksRef = useRef(tracks);
   tracksRef.current = tracks;
   const actionFlagsRef = useRef(actionFlags);
@@ -191,6 +350,14 @@ export default function App() {
   stepPassedRef.current = stepPassed;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const blindModeRef = useRef(blindMode);
+  blindModeRef.current = blindMode;
+  const activeDrillIdRef = useRef(activeDrillId);
+  activeDrillIdRef.current = activeDrillId;
+  const midiLearningRef = useRef(midiLearningAction);
+  midiLearningRef.current = midiLearningAction;
+  const midiMappingRef = useRef(midiMapping);
+  midiMappingRef.current = midiMapping;
 
   const currentModule = CURRICULUM[moduleIndex];
   const currentStep = currentModule.steps[stepIndex];
@@ -204,7 +371,7 @@ export default function App() {
     [tracks, decks.B.trackId]
   );
 
-  // Save completed modules
+  // Persist user preferences & progress
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_PROGRESS, JSON.stringify(completedModuleIds));
@@ -213,13 +380,36 @@ export default function App() {
     }
   }, [completedModuleIds]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SETLIST, JSON.stringify(setlistIds));
+    } catch {
+      // ignore
+    }
+  }, [setlistIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_DRILLS, JSON.stringify(Array.from(completedDrills)));
+    } catch {
+      // ignore
+    }
+  }, [completedDrills]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_MIDI, JSON.stringify(midiMapping));
+    } catch {
+      // ignore
+    }
+  }, [midiMapping]);
+
   // Pre-synthesize initial studio tracks on mount and warm up the rest seamlessly
   useEffect(() => {
     let cancelled = false;
     djEngine.registerTracks(BUILT_IN_TRACKS);
 
     const bootstrap = async () => {
-      // Render initial two deck tracks immediately for instant visual waveforms
       const initialA = BUILT_IN_TRACKS[0];
       const initialB = BUILT_IN_TRACKS[4];
       const [waveA, waveB] = await Promise.all([
@@ -234,7 +424,6 @@ export default function App() {
       }));
       setReadyTracks(true);
 
-      // Warm up the remaining 4 tracks sequentially in the background
       for (const t of BUILT_IN_TRACKS) {
         if (cancelled) return;
         if (t.id === initialA.id || t.id === initialB.id) continue;
@@ -250,21 +439,23 @@ export default function App() {
     };
   }, []);
 
-  // Push EQ, filter, and volume state into Web Audio nodes whenever deck state updates
+  // Push state into Web Audio engine
   useEffect(() => {
     djEngine.applyDeckAudioParams(decks.A);
     djEngine.applyDeckAudioParams(decks.B);
   }, [decks]);
 
-  // Push mixer state into Web Audio engine
   useEffect(() => {
     djEngine.applyMixerParams(mixer);
   }, [mixer]);
 
-  // Push Beat FX state into Web Audio engine
   useEffect(() => {
     djEngine.applyFXParams(fx);
   }, [fx]);
+
+  useEffect(() => {
+    djEngine.setSequencerState(sequencer).catch(() => {});
+  }, [sequencer]);
 
   // Live Mix Recorder elapsed timer
   useEffect(() => {
@@ -275,12 +466,27 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [isRecording]);
 
-  // Revoke previous object URL when clearing/unmounting
   useEffect(() => {
     return () => {
       if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     };
   }, [recordedUrl]);
+
+  // Cleanup auto-fade & demo timers on unmount
+  useEffect(() => {
+    return () => {
+      if (autoFadeRafRef.current) cancelAnimationFrame(autoFadeRafRef.current);
+      demoTimersRef.current.forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
+  const cancelAutoFade = useCallback(() => {
+    if (autoFadeRafRef.current !== null) {
+      cancelAnimationFrame(autoFadeRafRef.current);
+      autoFadeRafRef.current = null;
+    }
+    setMixer((prev) => (prev.autoFadeActive ? { ...prev, autoFadeActive: false } : prev));
+  }, []);
 
   // Core Deck & Mixer Handlers
   const loadTrackOnDeck = useCallback(async (deckId: DeckId, trackId: string, startPosition = 0, autoPlay = false) => {
@@ -301,10 +507,13 @@ export default function App() {
         effectiveBpm: track.bpm,
         nudgeAmount: 0,
         cuePoint: startPosition,
-        hotCues: [null, null, null, null],
+        hotCues: loadSavedHotCues(track.id),
         loopActive: false,
         loopStart: 0,
-        loopEnd: (4 * 60) / track.bpm
+        loopEnd: (4 * 60) / track.bpm,
+        stems: { drums: true, bass: true, synth: true, hats: true },
+        keyShift: 0,
+        isBraking: false
       }
     }));
   }, []);
@@ -357,10 +566,12 @@ export default function App() {
         volume: s.deckBVolume ?? 0.9
       };
 
+      cancelAutoFade();
       setDecks({ A: nextDeckA, B: nextDeckB });
       setMixer((prev) => ({
         ...prev,
-        crossfader: s.crossfader ?? 0
+        crossfader: s.crossfader ?? 0,
+        autoFadeActive: false
       }));
       setFx((prev) => ({ ...prev, active: false }));
       setStepIndex(0);
@@ -369,7 +580,7 @@ export default function App() {
       holdAccumRef.current = 0;
       setActionFlags(EMPTY_ACTION_FLAGS);
     },
-    []
+    [cancelAutoFade]
   );
 
   const handleTogglePlay = useCallback(async (deckId: DeckId) => {
@@ -378,7 +589,7 @@ export default function App() {
       djEngine.pause(deckId);
       setDecks((prev) => ({
         ...prev,
-        [deckId]: { ...prev[deckId], isPlaying: false }
+        [deckId]: { ...prev[deckId], isPlaying: false, isBraking: false }
       }));
     } else {
       await djEngine.play(deckId);
@@ -386,7 +597,7 @@ export default function App() {
       djEngine.applyMixerParams(mixerRef.current);
       setDecks((prev) => ({
         ...prev,
-        [deckId]: { ...prev[deckId], isPlaying: true }
+        [deckId]: { ...prev[deckId], isPlaying: true, isBraking: false }
       }));
     }
   }, []);
@@ -403,16 +614,14 @@ export default function App() {
       djEngine.seek(deckId, deck.cuePoint);
       setDecks((prev) => ({
         ...prev,
-        [deckId]: { ...prev[deckId], isPlaying: false }
+        [deckId]: { ...prev[deckId], isPlaying: false, isBraking: false }
       }));
     } else if (Math.abs(currentPos - deck.cuePoint) > 0.15) {
-      // Save new Cue point at current paused position
       setDecks((prev) => ({
         ...prev,
         [deckId]: { ...prev[deckId], cuePoint: currentPos }
       }));
     } else {
-      // Already at cue point — snap clean
       djEngine.seek(deckId, deck.cuePoint);
     }
   }, []);
@@ -480,7 +689,6 @@ export default function App() {
     const track = tracksRef.current.find((t) => t.id === deck.trackId);
     if (!track) return;
 
-    // Clicking the already-active loop size toggles it off cleanly
     if (deck.loopActive && deck.loopBeats === beats) {
       djEngine.setLoop(deckId, false, deck.loopStart, deck.loopEnd);
       setDecks((prev) => ({
@@ -493,10 +701,7 @@ export default function App() {
     const beatDur = 60 / track.bpm;
     const dur = djEngine.getTrackDuration(track.id);
     const pos = djEngine.getDeckPosition(deckId);
-    // Keep existing loopStart if resizing an active loop, otherwise snap to nearest beat boundary
-    const loopStart = deck.loopActive
-      ? deck.loopStart
-      : Math.floor(pos / beatDur) * beatDur;
+    const loopStart = deck.loopActive ? deck.loopStart : Math.floor(pos / beatDur) * beatDur;
     const loopLen = beats * beatDur;
     const loopEnd = Math.min(dur, loopStart + loopLen);
 
@@ -534,6 +739,7 @@ export default function App() {
     if (clear) {
       const nextCues = [...deck.hotCues];
       nextCues[index] = null;
+      persistHotCues(deck.trackId, nextCues);
       setDecks((prev) => ({
         ...prev,
         [deckId]: { ...prev[deckId], hotCues: nextCues }
@@ -545,6 +751,7 @@ export default function App() {
       const pos = djEngine.getDeckPosition(deckId);
       const nextCues = [...deck.hotCues];
       nextCues[index] = pos;
+      persistHotCues(deck.trackId, nextCues);
       setDecks((prev) => ({
         ...prev,
         [deckId]: { ...prev[deckId], hotCues: nextCues }
@@ -559,6 +766,72 @@ export default function App() {
         }));
       }
     }
+  }, []);
+
+  // New Pro Deck Handlers (4-Stems, Slip Mode, Vinyl Brake, Key Shift, PFL Cue)
+  const handleToggleStem = useCallback((deckId: DeckId, stem: StemName, solo: boolean) => {
+    setDecks((prev) => {
+      const cur = prev[deckId].stems;
+      let nextStems = { ...cur };
+      if (solo) {
+        const othersOff = (['drums', 'bass', 'synth', 'hats'] as StemName[])
+          .filter((s) => s !== stem)
+          .every((s) => !cur[s]);
+        if (cur[stem] && othersOff) {
+          nextStems = { drums: true, bass: true, synth: true, hats: true };
+        } else {
+          nextStems = {
+            drums: stem === 'drums',
+            bass: stem === 'bass',
+            synth: stem === 'synth',
+            hats: stem === 'hats'
+          };
+        }
+      } else {
+        nextStems[stem] = !cur[stem];
+      }
+      return {
+        ...prev,
+        [deckId]: { ...prev[deckId], stems: nextStems }
+      };
+    });
+  }, []);
+
+  const handleToggleSlip = useCallback((deckId: DeckId) => {
+    setDecks((prev) => ({
+      ...prev,
+      [deckId]: { ...prev[deckId], slipMode: !prev[deckId].slipMode }
+    }));
+  }, []);
+
+  const handleVinylBrake = useCallback((deckId: DeckId) => {
+    const deck = decksRef.current[deckId];
+    if (!deck.isPlaying || deck.isBraking) return;
+    setDecks((prev) => ({
+      ...prev,
+      [deckId]: { ...prev[deckId], isBraking: true }
+    }));
+    djEngine.vinylBrake(deckId, () => {
+      setDecks((prev) => ({
+        ...prev,
+        [deckId]: { ...prev[deckId], isPlaying: false, isBraking: false }
+      }));
+    });
+  }, []);
+
+  const handleKeyShiftChange = useCallback((deckId: DeckId, nextShift: number) => {
+    const clamped = Math.max(-2, Math.min(2, nextShift));
+    setDecks((prev) => ({
+      ...prev,
+      [deckId]: { ...prev[deckId], keyShift: clamped }
+    }));
+  }, []);
+
+  const handleToggleCuePfl = useCallback((deckId: DeckId) => {
+    setDecks((prev) => ({
+      ...prev,
+      [deckId]: { ...prev[deckId], cuePfl: !prev[deckId].cuePfl }
+    }));
   }, []);
 
   const handleEqChange = useCallback((deckId: DeckId, band: 'high' | 'mid' | 'low', value: number) => {
@@ -593,27 +866,91 @@ export default function App() {
     }));
   }, []);
 
-  const handleCrossfaderChange = useCallback((value: number) => {
-    const clamped = Math.max(0, Math.min(1, value));
-    setMixer((prev) => ({ ...prev, crossfader: clamped }));
-    setActionFlags((prev) => {
-      let moved = prev.movedCrossfaderCenter;
-      let returned = prev.returnedCrossfaderA;
-      if (clamped >= 0.4 && clamped <= 0.6) moved = true;
-      if (moved && clamped <= 0.15) returned = true;
-      if (moved === prev.movedCrossfaderCenter && returned === prev.returnedCrossfaderA) return prev;
-      return { ...prev, movedCrossfaderCenter: moved, returnedCrossfaderA: returned };
-    });
-  }, []);
+  const handleCrossfaderChange = useCallback(
+    (value: number, fromAuto = false) => {
+      if (!fromAuto) cancelAutoFade();
+      const clamped = Math.max(0, Math.min(1, value));
+      setMixer((prev) => ({ ...prev, crossfader: clamped }));
+      setActionFlags((prev) => {
+        let moved = prev.movedCrossfaderCenter;
+        let returned = prev.returnedCrossfaderA;
+        if (clamped >= 0.4 && clamped <= 0.6) moved = true;
+        if (moved && clamped <= 0.15) returned = true;
+        if (moved === prev.movedCrossfaderCenter && returned === prev.returnedCrossfaderA) return prev;
+        return { ...prev, movedCrossfaderCenter: moved, returnedCrossfaderA: returned };
+      });
+    },
+    [cancelAutoFade]
+  );
+
+  const animateCrossfaderTo = useCallback(
+    (target: number, durationMs = 4000) => {
+      cancelAutoFade();
+      const startVal = mixerRef.current.crossfader;
+      const startTime = performance.now();
+      setMixer((prev) => ({ ...prev, autoFadeActive: true }));
+
+      const step = (now: number) => {
+        const t = Math.min(1, (now - startTime) / durationMs);
+        // Smooth ease-in-out cubic curve
+        const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const val = startVal + (target - startVal) * eased;
+        handleCrossfaderChange(val, true);
+        if (t < 1) {
+          autoFadeRafRef.current = requestAnimationFrame(step);
+        } else {
+          autoFadeRafRef.current = null;
+          setMixer((prev) => ({ ...prev, autoFadeActive: false }));
+        }
+      };
+
+      autoFadeRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelAutoFade, handleCrossfaderChange]
+  );
+
+  const handleTriggerAutoCrossfade = useCallback(() => {
+    if (mixerRef.current.autoFadeActive) {
+      cancelAutoFade();
+      return;
+    }
+    const target = mixerRef.current.crossfader < 0.5 ? 1 : 0;
+    animateCrossfaderTo(target, 4000);
+  }, [animateCrossfaderTo, cancelAutoFade]);
 
   const handleResetMixerFlat = useCallback(() => {
+    cancelAutoFade();
     setDecks((prev) => ({
-      A: { ...prev.A, eqHigh: 0, eqMid: 0, eqLow: 0, killHigh: false, killMid: false, killLow: false, filter: 0, volume: 0.9 },
-      B: { ...prev.B, eqHigh: 0, eqMid: 0, eqLow: 0, killHigh: false, killMid: false, killLow: false, filter: 0, volume: 0.9 }
+      A: {
+        ...prev.A,
+        eqHigh: 0,
+        eqMid: 0,
+        eqLow: 0,
+        killHigh: false,
+        killMid: false,
+        killLow: false,
+        filter: 0,
+        volume: 0.9,
+        stems: { drums: true, bass: true, synth: true, hats: true },
+        keyShift: 0
+      },
+      B: {
+        ...prev.B,
+        eqHigh: 0,
+        eqMid: 0,
+        eqLow: 0,
+        killHigh: false,
+        killMid: false,
+        killLow: false,
+        filter: 0,
+        volume: 0.9,
+        stems: { drums: true, bass: true, synth: true, hats: true },
+        keyShift: 0
+      }
     }));
-    setMixer((prev) => ({ ...prev, crossfader: 0.5 }));
+    setMixer((prev) => ({ ...prev, crossfader: 0.5, autoFadeActive: false }));
     setFx((prev) => ({ ...prev, active: false }));
-  }, []);
+  }, [cancelAutoFade]);
 
   const handleFxChange = useCallback((next: FXState) => {
     setFx(next);
@@ -691,7 +1028,336 @@ export default function App() {
     setMode('sandbox');
   }, []);
 
-  // Telemetry ticker (~30fps) & Live Academy Step Evaluator
+  // Gig Mode: Finish & compute scorecard
+  const finalizeGigReport = useCallback(() => {
+    const acc = gigAccumRef.current;
+    const n = Math.max(1, acc.bothPlayingSamples);
+    const bpmScore = acc.bothPlayingSamples > 0 ? Math.round((acc.bpmSum / n) * 100) : 45;
+    const phaseScore = acc.bothPlayingSamples > 0 ? Math.round((acc.phaseSum / n) * 100) : 45;
+    const bassClarityScore = acc.bothPlayingSamples > 0 ? Math.round((acc.bassClaritySum / n) * 100) : 65;
+    const harmonicScore = acc.samples > 0 ? Math.round((acc.harmonicSum / acc.samples) * 100) : 80;
+    const span = Math.max(0, acc.maxX - acc.minX);
+    const transitionArcScore = Math.min(100, Math.round(span * 115));
+
+    const overall = Math.round(
+      bpmScore * 0.25 +
+        phaseScore * 0.25 +
+        bassClarityScore * 0.2 +
+        harmonicScore * 0.12 +
+        transitionArcScore * 0.18
+    );
+
+    const grade: GigReport['grade'] =
+      overall >= 90 ? 'S' : overall >= 78 ? 'A' : overall >= 64 ? 'B' : 'C';
+
+    let summary = 'Clean club-ready blend! Tight beatmatching and disciplined low-end EQ kept the dancefloor locked.';
+    if (acc.bothPlayingSamples < 6) {
+      summary = 'Try overlapping both decks together for longer during the transition so the crowd hears a smooth blend.';
+    } else if (bassClarityScore < 72) {
+      summary = 'Watch for Low EQ bass clashes when both decks are centered — cut the outgoing Low EQ before swapping.';
+    } else if (bpmScore < 75 || phaseScore < 72) {
+      summary = 'Dial in exact BPM matching first, then use gentle rim nudges to keep both kicks phase-locked.';
+    } else if (transitionArcScore < 65) {
+      summary = 'Your beatmatch was solid — complete a fuller crossfader sweep from one deck to the other to finish the handover.';
+    }
+
+    setGigActive(false);
+    setGigReport({
+      grade,
+      overall,
+      bpmScore,
+      phaseScore,
+      bassClarityScore,
+      harmonicScore,
+      transitionArcScore,
+      summary
+    });
+    playStepChime();
+  }, []);
+
+  const handleStartGig = useCallback(() => {
+    gigAccumRef.current = {
+      samples: 0,
+      bothPlayingSamples: 0,
+      bpmSum: 0,
+      phaseSum: 0,
+      bassClaritySum: 0,
+      harmonicSum: 0,
+      minX: mixerRef.current.crossfader,
+      maxX: mixerRef.current.crossfader
+    };
+    setGigReport(null);
+    setGigSecondsLeft(60);
+    setGigActive(true);
+  }, []);
+
+  // Gig Mode 1s countdown + 250ms live metric sampler
+  useEffect(() => {
+    if (!gigActive) return;
+
+    const sampleId = window.setInterval(() => {
+      const tel = djEngine.getTelemetry();
+      const dA = decksRef.current.A;
+      const dB = decksRef.current.B;
+      const mx = mixerRef.current;
+      const tA = tracksRef.current.find((t) => t.id === dA.trackId) || BUILT_IN_TRACKS[0];
+      const tB = tracksRef.current.find((t) => t.id === dB.trackId) || BUILT_IN_TRACKS[1];
+
+      const acc = gigAccumRef.current;
+      acc.samples += 1;
+      acc.minX = Math.min(acc.minX, mx.crossfader);
+      acc.maxX = Math.max(acc.maxX, mx.crossfader);
+
+      const kA = shiftCamelotKey(tA.camelotKey, dA.keyShift);
+      const kB = shiftCamelotKey(tB.camelotKey, dB.keyShift);
+      acc.harmonicSum += areKeysCompatible(kA, kB) ? 1 : 0.45;
+
+      if (dA.isPlaying && dB.isPlaying) {
+        acc.bothPlayingSamples += 1;
+        acc.bpmSum += Math.max(0, 1 - tel.bpmDelta / 3.5);
+        acc.phaseSum += Math.max(0, 1 - tel.phaseErrorPct / 65);
+
+        const centered = mx.crossfader >= 0.25 && mx.crossfader <= 0.75;
+        const aHasBass = !dA.killLow && dA.stems.bass && dA.eqLow > -10;
+        const bHasBass = !dB.killLow && dB.stems.bass && dB.eqLow > -10;
+        const bassClash = centered && aHasBass && bHasBass;
+        acc.bassClaritySum += bassClash ? 0.35 : 1.0;
+      }
+    }, 250);
+
+    const secId = window.setInterval(() => {
+      setGigSecondsLeft((prev) => {
+        if (prev <= 1) {
+          finalizeGigReport();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(sampleId);
+      window.clearInterval(secId);
+    };
+  }, [finalizeGigReport, gigActive]);
+
+  // Daily Timed Drills handlers + countdown
+  const handleStartDrill = useCallback((drill: DailyDrill) => {
+    setDrillStatusMessage(null);
+    setActiveDrillId(drill.id);
+    setDrillSecondsLeft(drill.durationSec);
+    if (drill.setupBlindMode) {
+      setBlindMode(true);
+    }
+  }, []);
+
+  const handleStopDrill = useCallback(() => {
+    setActiveDrillId(null);
+    setDrillSecondsLeft(0);
+  }, []);
+
+  useEffect(() => {
+    if (!activeDrillId) return;
+    const id = window.setInterval(() => {
+      setDrillSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setActiveDrillId(null);
+          setDrillStatusMessage('Time is up on that drill — hit Retry and give it another run!');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeDrillId]);
+
+  // Setlist Planner handlers
+  const handleAddToSetlist = useCallback((trackId: string) => {
+    setSetlistIds((prev) => (prev.includes(trackId) ? prev : [...prev, trackId]));
+  }, []);
+
+  const handleRemoveFromSetlist = useCallback((trackId: string) => {
+    setSetlistIds((prev) => prev.filter((id) => id !== trackId));
+  }, []);
+
+  const handleSortSetlistHarmonic = useCallback(() => {
+    setSetlistIds((prev) => {
+      const items = prev
+        .map((id) => tracksRef.current.find((t) => t.id === id))
+        .filter((t): t is TrackMeta => Boolean(t));
+      if (items.length < 2) return prev;
+
+      const sorted: TrackMeta[] = [items[0]];
+      const remaining = items.slice(1);
+      while (remaining.length > 0) {
+        const current = sorted[sorted.length - 1];
+        let bestIdx = 0;
+        let bestScore = Infinity;
+        remaining.forEach((cand, idx) => {
+          const harmonicPenalty = areKeysCompatible(current.camelotKey, cand.camelotKey) ? 0 : 100;
+          const bpmDist = Math.abs(cand.bpm - current.bpm);
+          const score = harmonicPenalty + bpmDist;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        });
+        sorted.push(remaining.splice(bestIdx, 1)[0]);
+      }
+      return sorted.map((t) => t.id);
+    });
+  }, []);
+
+  // Watch Demo DJ Automated Transition
+  const stopDemoTransition = useCallback(() => {
+    demoTimersRef.current.forEach((id) => window.clearTimeout(id));
+    demoTimersRef.current = [];
+    cancelAutoFade();
+    setDemoActive(false);
+    setDemoCaption(null);
+  }, [cancelAutoFade]);
+
+  const handleToggleDemoTransition = useCallback(async () => {
+    if (demoActive) {
+      stopDemoTransition();
+      return;
+    }
+
+    await djEngine.ensureAudioContext();
+    setMode('sandbox');
+    setDemoActive(true);
+    demoTimersRef.current = [];
+
+    const schedule = (ms: number, fn: () => void) => {
+      const id = window.setTimeout(fn, ms);
+      demoTimersRef.current.push(id);
+    };
+
+    // Step 1: Load Midnight Pulse & Solar Drift, prep Deck B with Low cut, start Deck A
+    setDemoCaption('1/5 · Starting Deck A (Midnight Pulse) while cutting Deck B Low EQ to −22 dB.');
+    await Promise.all([
+      loadTrackOnDeck('A', BUILT_IN_TRACKS[0].id, 0, true),
+      loadTrackOnDeck('B', BUILT_IN_TRACKS[1].id, 0, false)
+    ]);
+    handleCrossfaderChange(0);
+    handleEqChange('A', 'low', 0);
+    handleEqChange('B', 'low', -22);
+    handleFxChange({ active: false, type: 'echo', target: 'A', x: 0.5, y: 0.55 });
+
+    // Step 2: Sync & launch Deck B
+    schedule(2400, async () => {
+      setDemoCaption('2/5 · Syncing Deck B’s BPM & beat phase to Deck A — both kick drums lock.');
+      handleSync('B');
+      await djEngine.play('B');
+      setDecks((prev) => ({ ...prev, B: { ...prev.B, isPlaying: true } }));
+    });
+
+    // Step 3: Smooth glide to center
+    schedule(4600, () => {
+      setDemoCaption('3/5 · Gliding Crossfader to Center (50%) — Deck B’s hats & synth layer cleanly over Deck A.');
+      animateCrossfaderTo(0.5, 2500);
+    });
+
+    // Step 4: Clean Bass Swap
+    schedule(7800, () => {
+      setDemoCaption('4/5 · Bass Swap! Cutting Deck A Low EQ (−22 dB) while restoring Deck B Low EQ (0 dB).');
+      handleEqChange('A', 'low', -22);
+      handleEqChange('B', 'low', 0);
+    });
+
+    // Step 5: Dub Echo Tail + Complete handover to Deck B
+    schedule(10400, () => {
+      setDemoCaption('5/5 · Engaging Dub Echo tail on Deck A and gliding smoothly to 100% Deck B.');
+      handleFxChange({ active: true, type: 'echo', target: 'A', x: 0.48, y: 0.65 });
+      animateCrossfaderTo(1.0, 2600);
+    });
+
+    schedule(13400, () => {
+      djEngine.pause('A');
+      setDecks((prev) => ({
+        ...prev,
+        A: { ...prev.A, isPlaying: false, eqLow: 0 }
+      }));
+      handleFxChange({ active: false, type: 'echo', target: 'A', x: 0.5, y: 0.55 });
+      setDemoCaption('Demo transition complete! Try taking over from Deck B or mixing back into Deck A.');
+      setDemoActive(false);
+    });
+  }, [
+    animateCrossfaderTo,
+    demoActive,
+    handleCrossfaderChange,
+    handleEqChange,
+    handleFxChange,
+    handleSync,
+    loadTrackOnDeck,
+    stopDemoTransition
+  ]);
+
+  // Web MIDI Connection & Live Dispatch
+  const handleConnectMidi = useCallback(async () => {
+    const res = await midiBridge.connect();
+    if (res.ok) {
+      setMidiConnected(true);
+      setMidiDevices(res.devices);
+      setMidiError(null);
+    } else {
+      setMidiConnected(false);
+      setMidiError(res.error || 'Unable to access Web MIDI.');
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubDevices = midiBridge.onDevicesChange((devs) => {
+      setMidiDevices(devs);
+    });
+
+    const unsubMsg = midiBridge.onMessage((msg) => {
+      setLastMidiMessage(msg);
+
+      // MIDI Learn mode intercepts next incoming control
+      if (midiLearningRef.current) {
+        const targetAction = midiLearningRef.current;
+        setMidiMapping((prev) => ({
+          ...prev,
+          [targetAction]: { type: msg.type, channel: msg.channel, code: msg.code }
+        }));
+        setMidiLearningAction(null);
+        return;
+      }
+
+      // Match against mapped actions
+      const map = midiMappingRef.current;
+      const norm = msg.value / 127;
+
+      (Object.keys(map) as MidiActionId[]).forEach((action) => {
+        const b = map[action];
+        if (!b || b.type !== msg.type || b.channel !== msg.channel || b.code !== msg.code) return;
+
+        if (action === 'crossfader') handleCrossfaderChange(norm);
+        else if (action === 'playA' && msg.value > 0) handleTogglePlay('A');
+        else if (action === 'playB' && msg.value > 0) handleTogglePlay('B');
+        else if (action === 'tempoA') handleTempoChange('A', 0.9 + norm * 0.2);
+        else if (action === 'tempoB') handleTempoChange('B', 0.9 + norm * 0.2);
+        else if (action === 'eqLowA') handleEqChange('A', 'low', -26 + norm * 32);
+        else if (action === 'eqLowB') handleEqChange('B', 'low', -26 + norm * 32);
+        else if (action === 'filterA') handleFilterChange('A', -1 + norm * 2);
+        else if (action === 'filterB') handleFilterChange('B', -1 + norm * 2);
+      });
+    });
+
+    return () => {
+      unsubDevices();
+      unsubMsg();
+    };
+  }, [
+    handleCrossfaderChange,
+    handleEqChange,
+    handleFilterChange,
+    handleTempoChange,
+    handleTogglePlay
+  ]);
+
+  // Telemetry ticker (~30fps) + Academy Step Evaluator + Active Daily Drill Evaluator
   useEffect(() => {
     let rafId = 0;
     let lastTick = performance.now();
@@ -702,6 +1368,29 @@ export default function App() {
         lastTick = now;
         const tel = djEngine.getTelemetry();
         setTelemetry(tel);
+
+        // Live Daily Drill evaluation
+        const drillId = activeDrillIdRef.current;
+        if (drillId) {
+          const drill = DAILY_DRILLS.find((d) => d.id === drillId);
+          if (
+            drill &&
+            drill.evaluate({
+              deckA: decksRef.current.A,
+              deckB: decksRef.current.B,
+              mixer: mixerRef.current,
+              fx: fxRef.current,
+              telemetry: tel,
+              blindMode: blindModeRef.current
+            })
+          ) {
+            activeDrillIdRef.current = null;
+            setActiveDrillId(null);
+            setCompletedDrills((prev) => new Set(prev).add(drill.id));
+            setDrillStatusMessage(`Passed "${drill.title}"! Clean club technique.`);
+            playStepChime();
+          }
+        }
 
         // Live lesson verification when in Academy mode
         if (modeRef.current === 'academy' && !stepPassedRef.current) {
@@ -747,7 +1436,7 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [moduleIndex, stepIndex]);
 
-  // Global Keyboard Shortcuts (Left hand = Deck A, Right hand = Deck B, Arrows = Crossfader)
+  // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -759,12 +1448,22 @@ export default function App() {
       if (key === 'escape') {
         setCrateOpen(false);
         setShortcutsOpen(false);
+        setGuideOpen(false);
+        setMidiLearningAction(null);
         return;
       }
 
       if (key === '?' || key === '/') {
         e.preventDefault();
         setShortcutsOpen((s) => !s);
+        return;
+      }
+
+      if (key === 'g') {
+        e.preventDefault();
+        setGuideFocusTermId(null);
+        setGuideTab('roadmap');
+        setGuideOpen((o) => !o);
         return;
       }
 
@@ -775,7 +1474,6 @@ export default function App() {
         return;
       }
 
-      // Track pressed keys for visual button feedback
       if (!e.repeat) {
         setActiveKeys((prev) => {
           const next = new Set(prev);
@@ -784,7 +1482,6 @@ export default function App() {
         });
       }
 
-      // Transport
       if (key === ' ' || (key === 'q' && !e.shiftKey)) {
         if (!e.repeat) {
           e.preventDefault();
@@ -814,7 +1511,6 @@ export default function App() {
         return;
       }
 
-      // Momentary Pitch Bend Nudges
       if (key === 'w' && !e.repeat) {
         handleNudgeStart('A', -1);
         return;
@@ -832,7 +1528,6 @@ export default function App() {
         return;
       }
 
-      // Tempo Pitch Steps (+/- 0.2 BPM)
       if (key === 'r' || key === 't') {
         e.preventDefault();
         const t = tracksRef.current.find((tr) => tr.id === decksRef.current.A.trackId);
@@ -848,7 +1543,6 @@ export default function App() {
         return;
       }
 
-      // Performance Sampler Pads (Shift + 1..6)
       if (e.shiftKey && !e.repeat && e.code.startsWith('Digit')) {
         const digit = parseInt(e.code.replace('Digit', ''), 10);
         if (digit >= 1 && digit <= SAMPLER_PADS.length) {
@@ -858,7 +1552,6 @@ export default function App() {
         }
       }
 
-      // Auto-Loops (Deck A: 1,2,3,4 & Z exit; Deck B: 7,8,9,0 & M exit)
       if (!e.repeat && !e.shiftKey) {
         if (key === '1') handleTriggerLoop('A', 1);
         else if (key === '2') handleTriggerLoop('A', 2);
@@ -870,21 +1563,17 @@ export default function App() {
         else if (key === '9') handleTriggerLoop('B', 4);
         else if (key === '0') handleTriggerLoop('B', 8);
         else if (key === 'm') handleExitLoop('B');
-        // EQ Kill Switches
         else if (key === 'a') handleToggleKill('A', 'low');
         else if (key === 's') handleToggleKill('A', 'mid');
         else if (key === 'd') handleToggleKill('A', 'high');
         else if (key === 'j') handleToggleKill('B', 'low');
         else if (key === 'k') handleToggleKill('B', 'mid');
         else if (key === 'l') handleToggleKill('B', 'high');
-        // Beat Sync
         else if (key === 'x') handleSync('A');
         else if (key === 'n') handleSync('B');
-        // Crossfader Center
         else if (key === 'c') handleCrossfaderChange(0.5);
       }
 
-      // Crossfader Glide Left / Right
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleCrossfaderChange(mixerRef.current.crossfader - 0.05);
@@ -948,7 +1637,6 @@ export default function App() {
       setModuleIndex(nextIdx);
       applyLessonModuleSetup(nextIdx, true);
     } else {
-      // Completed final hero module — mark complete
       setCompletedModuleIds((prev) => (prev.includes(mod.id) ? prev : [...prev, mod.id]));
       setStepPassed(true);
     }
@@ -958,7 +1646,6 @@ export default function App() {
     applyLessonModuleSetup(moduleIndex, true);
   }, [applyLessonModuleSetup, moduleIndex]);
 
-  // Current live step evaluation for UI display
   const currentEvaluation = useMemo(
     () => currentStep.evaluate(decks, mixer, telemetry, actionFlags),
     [currentStep, decks, mixer, telemetry, actionFlags]
@@ -978,7 +1665,6 @@ export default function App() {
   const highlightedControls =
     mode === 'academy' && !stepPassed ? currentStep.highlightControls : [];
 
-  // Helper to detect which console panel(s) contain highlighted controls for current Academy step
   const panelHasTarget = useMemo(() => {
     const hasA = highlightedControls.some((c) =>
       ['playA', 'cueA', 'syncA', 'platterA', 'nudgeA', 'tempoA', 'loopA', 'hotCuesA'].includes(c)
@@ -1005,7 +1691,6 @@ export default function App() {
     return { A: hasA, mixer: hasMixer, B: hasB, fx: hasFx };
   }, [highlightedControls]);
 
-  // On mobile, smoothly focus the relevant deck/mixer/FX panel whenever a new Academy step begins
   useEffect(() => {
     if (mode !== 'academy') return;
     const first = currentStep.highlightControls[0];
@@ -1016,6 +1701,7 @@ export default function App() {
       setMobilePanel('B');
     } else if (['beatFxPad', 'samplerPads'].includes(first)) {
       setMobilePanel('fx');
+      setStudioTab('fx');
     } else if (
       [
         'crossfader',
@@ -1035,15 +1721,22 @@ export default function App() {
     }
   }, [mode, moduleIndex, stepIndex, currentStep.highlightControls]);
 
-  const activeKeyRef = decks.A.isPlaying ? trackA.camelotKey : trackB.camelotKey;
+  const activeKeyRef = decks.A.isPlaying
+    ? shiftCamelotKey(trackA.camelotKey, decks.A.keyShift)
+    : shiftCamelotKey(trackB.camelotKey, decks.B.keyShift);
+
+  const syncedSeqBpm = decks.A.isPlaying
+    ? decks.A.effectiveBpm
+    : decks.B.isPlaying
+    ? decks.B.effectiveBpm
+    : decks.A.effectiveBpm;
 
   return (
     <InfotipProvider enabled={infotipsEnabled} inspectAll={inspectAllShortcuts}>
       <div className="min-h-screen flex flex-col bg-[#0B0D12] text-[#E8ECF4]">
-        {/* Top Bar: static on mobile (keeps fixed chrome <7% via bottom dock), sticky on desktop */}
+        {/* Top Bar: 3-Zone Contract */}
         <header className="static md:sticky top-0 z-30 border-b border-[#1D2331] bg-[#0B0D12]/95 backdrop-blur-md">
           <div className="max-w-[1440px] mx-auto px-3.5 sm:px-5 h-14 flex items-center justify-between gap-4 md:gap-8">
-            {/* Zone 1: Single-element Brand Wordmark */}
             <button
               type="button"
               onClick={() => setMode('academy')}
@@ -1052,7 +1745,6 @@ export default function App() {
               Deckcraft
             </button>
 
-            {/* Zone 2: Clean Single-Line Text Navigation Links */}
             <nav aria-label="Primary navigation" className="flex items-center gap-4 sm:gap-6 text-sm font-medium">
               <button
                 type="button"
@@ -1064,6 +1756,17 @@ export default function App() {
                 }`}
               >
                 Academy
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenGuide('roadmap')}
+                className={`min-h-[40px] md:min-h-0 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  guideOpen
+                    ? 'border-sky-400 text-white'
+                    : 'border-transparent text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Guide
               </button>
               <button
                 type="button"
@@ -1095,13 +1798,11 @@ export default function App() {
               </button>
             </nav>
 
-            {/* Zone 3: 1 Primary Action Button */}
             <div className="shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   if (window.innerWidth < 768) {
-                    // On touch screens, toggle Tap-to-Inspect Infotips mode cleanly
                     const next = !inspectAllShortcuts;
                     setInfotipsEnabled(true);
                     setInspectAllShortcuts(next);
@@ -1126,8 +1827,12 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Studio Console Container (bottom padding leaves room for fixed mobile dock) */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 sm:py-4 pb-20 xl:pb-4 flex flex-col gap-3 sm:gap-3.5">
+        {/* Main Studio Console Container */}
+        <main
+          className={`flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 sm:py-4 flex flex-col gap-3 sm:gap-3.5 ${
+            isPhoneLandscape ? 'pb-4' : 'pb-20 xl:pb-4'
+          }`}
+        >
           {/* Top Context Strip: Academy Coach OR Sandbox Studio Bar */}
           {mode === 'academy' ? (
             <LessonCoachBar
@@ -1146,6 +1851,7 @@ export default function App() {
               onNextStep={handleNextStep}
               onResetModule={handleResetModule}
               onSwitchToSandbox={() => setMode('sandbox')}
+              onOpenGuide={handleOpenGuide}
             />
           ) : (
             <section
@@ -1156,13 +1862,10 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs text-slate-400">
                   <span className="font-mono font-semibold text-amber-400">Free Sandbox</span>
                   <span aria-hidden="true">·</span>
-                  <span>Unrestricted 2-Deck Practice Studio</span>
+                  <span>Unrestricted 2-Deck Pro Studio</span>
                 </div>
                 <p className="mt-0.5 text-xs sm:text-sm text-slate-300">
-                  Mix all 10 studio grooves with live Beat FX, sampler pads, and mix recording—or load your own MP3 / WAV.
-                  <span className="hidden sm:inline">
-                    {' '}Hover any control for live tips, or press <kbd className="font-mono text-xs px-1.5 py-0.5 rounded bg-[#0A0D13] border border-[#262E42] text-slate-200">?</kbd> for keyboard shortcuts.
-                  </span>
+                  Mix all 10 tracks with live 4-stem separation, Slip Mode, Vinyl Brake, Drum Sequencer, Gig Grader, and MIDI — or upload MP3/WAV.
                 </p>
               </div>
 
@@ -1223,71 +1926,81 @@ export default function App() {
             waveformB={waveforms[trackB.id] || null}
             telemetry={telemetry}
             highlightedControls={highlightedControls}
+            blindMode={blindMode}
+            onToggleBlindMode={() => setBlindMode((v) => !v)}
             onSeek={handleSeek}
           />
 
-          {/* Mobile Quick Transport & Crossfader Strip (<xl only) so Play A/B + Crossfader are always 1 tap away */}
-          <div
-            className={`xl:hidden rounded-2xl border border-[#222836] bg-[#131720] px-2.5 py-2 flex items-center gap-2 ${
-              highlightedControls.includes('crossfader') && mobilePanel !== 'mixer' ? 'tutorial-highlight' : ''
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => handleTogglePlay('A')}
-              aria-label={decks.A.isPlaying ? 'Pause Deck A' : 'Play Deck A'}
-              className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-transform ${
-                decks.A.isPlaying
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'bg-[#19202E] text-sky-300 border-[#2C354A]'
+          {/* Mobile Quick Transport & Crossfader Strip (<xl portrait only) */}
+          {!isPhoneLandscape && (
+            <div
+              className={`xl:hidden rounded-2xl border border-[#222836] bg-[#131720] px-2.5 py-2 flex items-center gap-2 ${
+                highlightedControls.includes('crossfader') && mobilePanel !== 'mixer' ? 'tutorial-highlight' : ''
               }`}
             >
-              {decks.A.isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-              <span>A</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleTogglePlay('A')}
+                aria-label={decks.A.isPlaying ? 'Pause Deck A' : 'Play Deck A'}
+                className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-transform ${
+                  decks.A.isPlaying
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-[#19202E] text-sky-300 border-[#2C354A]'
+                }`}
+              >
+                {decks.A.isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                <span>A</span>
+              </button>
 
-            <input
-              type="range"
-              aria-label="Quick Mobile Crossfader"
-              min={0}
-              max={1}
-              step={0.005}
-              value={mixer.crossfader}
-              onChange={(e) => handleCrossfaderChange(parseFloat(e.target.value))}
-              className="flex-1 min-w-0 dj-fader-h touch-none"
-            />
+              <input
+                type="range"
+                aria-label="Quick Mobile Crossfader"
+                min={0}
+                max={1}
+                step={0.005}
+                value={mixer.crossfader}
+                onChange={(e) => handleCrossfaderChange(parseFloat(e.target.value))}
+                className="flex-1 min-w-0 dj-fader-h touch-none"
+              />
 
-            <button
-              type="button"
-              onClick={() => handleCrossfaderChange(0.5)}
-              title="Snap Crossfader to Center"
-              className="min-h-[36px] font-mono text-[10px] text-slate-400 px-1.5 py-1 rounded-lg bg-[#0D1017] border border-[#222838] cursor-pointer shrink-0 tabular-nums"
+              <button
+                type="button"
+                onClick={handleTriggerAutoCrossfade}
+                title="Auto Crossfade A↔B"
+                className={`min-h-[36px] px-2 py-1 rounded-lg border font-mono text-[10px] shrink-0 cursor-pointer flex items-center gap-1 ${
+                  mixer.autoFadeActive
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
+                    : 'bg-[#0D1017] text-slate-400 border-[#222838]'
+                }`}
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                <span className="tabular-nums">{Math.round(mixer.crossfader * 100)}%</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleTogglePlay('B')}
+                aria-label={decks.B.isPlaying ? 'Pause Deck B' : 'Play Deck B'}
+                className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-transform ${
+                  decks.B.isPlaying
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-[#19202E] text-amber-300 border-[#2C354A]'
+                }`}
+              >
+                {decks.B.isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                <span>B</span>
+              </button>
+            </div>
+          )}
+
+          {/* Landscape Dual-Deck Phone Mode OR Standard Desktop/Mobile Console */}
+          {isPhoneLandscape ? (
+            <section
+              aria-label="Landscape Dual-Deck Controller"
+              className="grid grid-cols-[1fr_170px_1fr] gap-2 items-stretch"
             >
-              {Math.round(mixer.crossfader * 100)}%
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleTogglePlay('B')}
-              aria-label={decks.B.isPlaying ? 'Pause Deck B' : 'Play Deck B'}
-              className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-semibold flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-transform ${
-                decks.B.isPlaying
-                  ? 'bg-amber-500 text-slate-950 border-amber-400'
-                  : 'bg-[#19202E] text-amber-300 border-[#2C354A]'
-              }`}
-            >
-              {decks.B.isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-              <span>B</span>
-            </button>
-          </div>
-
-          {/* Main 3-Column DJ Hardware Console (desktop shows all 3; <xl focuses active tab to eliminate vertical scrolling) */}
-          <section
-            aria-label="Dual-deck mixing console"
-            className="grid grid-cols-1 xl:grid-cols-[1fr_340px_1fr] gap-3.5 items-stretch"
-          >
-            <div className={mobilePanel === 'A' ? 'block' : 'hidden xl:block'}>
               <DeckUnit
+                compact
                 deck={decks.A}
                 track={trackA}
                 telemetry={telemetry.A}
@@ -1303,32 +2016,73 @@ export default function App() {
                 onTriggerLoop={handleTriggerLoop}
                 onExitLoop={handleExitLoop}
                 onHotCue={handleHotCue}
+                onToggleStem={handleToggleStem}
+                onToggleSlip={handleToggleSlip}
+                onVinylBrake={handleVinylBrake}
+                onKeyShiftChange={handleKeyShiftChange}
+                onToggleCuePfl={handleToggleCuePfl}
                 onOpenCrateForDeck={(id) => {
                   setCrateTargetDeck(id);
                   setCrateOpen(true);
                 }}
               />
-            </div>
 
-            <div className={mobilePanel === 'mixer' ? 'block' : 'hidden xl:block'}>
-              <MixerUnit
-                deckA={decks.A}
-                deckB={decks.B}
-                mixer={mixer}
-                telemetry={telemetry}
-                highlightedControls={highlightedControls}
-                onEqChange={handleEqChange}
-                onToggleKill={handleToggleKill}
-                onFilterChange={handleFilterChange}
-                onVolumeChange={handleVolumeChange}
-                onCrossfaderChange={handleCrossfaderChange}
-                onMasterVolumeChange={(val) => setMixer((prev) => ({ ...prev, masterVolume: val }))}
-                onToggleMasterMute={() => setMixer((prev) => ({ ...prev, masterMuted: !prev.masterMuted }))}
-              />
-            </div>
+              {/* Compact Center Landscape Mixer Bridge */}
+              <div className="rounded-xl border border-[#222836] bg-[#131720] p-2.5 flex flex-col justify-between gap-2">
+                <div className="text-center font-mono text-[10px] text-slate-400">LANDSCAPE MIX</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleKill('A', 'low')}
+                    className={`py-2 rounded border font-mono text-[10px] font-semibold cursor-pointer ${
+                      decks.A.killLow
+                        ? 'bg-red-500/20 text-red-300 border-red-500/60'
+                        : 'bg-[#0D1017] text-sky-300 border-[#242B3E]'
+                    }`}
+                  >
+                    A Low
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleKill('B', 'low')}
+                    className={`py-2 rounded border font-mono text-[10px] font-semibold cursor-pointer ${
+                      decks.B.killLow
+                        ? 'bg-red-500/20 text-red-300 border-red-500/60'
+                        : 'bg-[#0D1017] text-amber-300 border-[#242B3E]'
+                    }`}
+                  >
+                    B Low
+                  </button>
+                </div>
 
-            <div className={mobilePanel === 'B' ? 'block' : 'hidden xl:block'}>
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between font-mono text-[10px]">
+                    <span className="text-sky-400">A</span>
+                    <span className="text-slate-400">{Math.round(mixer.crossfader * 100)}%</span>
+                    <span className="text-amber-400">B</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Landscape Crossfader"
+                    min={0}
+                    max={1}
+                    step={0.005}
+                    value={mixer.crossfader}
+                    onChange={(e) => handleCrossfaderChange(parseFloat(e.target.value))}
+                    className="w-full dj-fader-h touch-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleTriggerAutoCrossfade}
+                    className="py-1.5 rounded border border-[#252D40] bg-[#0D1017] font-mono text-[10px] text-slate-300 cursor-pointer"
+                  >
+                    {mixer.autoFadeActive ? 'Fading…' : 'Auto A↔B'}
+                  </button>
+                </div>
+              </div>
+
               <DeckUnit
+                compact
                 deck={decks.B}
                 track={trackB}
                 telemetry={telemetry.B}
@@ -1344,17 +2098,115 @@ export default function App() {
                 onTriggerLoop={handleTriggerLoop}
                 onExitLoop={handleExitLoop}
                 onHotCue={handleHotCue}
+                onToggleStem={handleToggleStem}
+                onToggleSlip={handleToggleSlip}
+                onVinylBrake={handleVinylBrake}
+                onKeyShiftChange={handleKeyShiftChange}
+                onToggleCuePfl={handleToggleCuePfl}
                 onOpenCrateForDeck={(id) => {
                   setCrateTargetDeck(id);
                   setCrateOpen(true);
                 }}
               />
-            </div>
-          </section>
+            </section>
+          ) : (
+            <section
+              aria-label="Dual-deck mixing console"
+              className="grid grid-cols-1 xl:grid-cols-[1fr_340px_1fr] gap-3.5 items-stretch"
+            >
+              <div className={mobilePanel === 'A' ? 'block' : 'hidden xl:block'}>
+                <DeckUnit
+                  deck={decks.A}
+                  track={trackA}
+                  telemetry={telemetry.A}
+                  highlightedControls={highlightedControls}
+                  activeKeys={activeKeys}
+                  onTogglePlay={handleTogglePlay}
+                  onCue={handleCue}
+                  onSync={handleSync}
+                  onTempoChange={handleTempoChange}
+                  onNudgeStart={handleNudgeStart}
+                  onNudgeEnd={handleNudgeEnd}
+                  onScrub={handleScrub}
+                  onTriggerLoop={handleTriggerLoop}
+                  onExitLoop={handleExitLoop}
+                  onHotCue={handleHotCue}
+                  onToggleStem={handleToggleStem}
+                  onToggleSlip={handleToggleSlip}
+                  onVinylBrake={handleVinylBrake}
+                  onKeyShiftChange={handleKeyShiftChange}
+                  onToggleCuePfl={handleToggleCuePfl}
+                  onOpenCrateForDeck={(id) => {
+                    setCrateTargetDeck(id);
+                    setCrateOpen(true);
+                  }}
+                />
+              </div>
 
-          {/* Beat FX XY Touch Pad, 6 Performance Sampler Pads & Master Mix Recorder */}
+              <div className={mobilePanel === 'mixer' ? 'block' : 'hidden xl:block'}>
+                <MixerUnit
+                  deckA={decks.A}
+                  deckB={decks.B}
+                  mixer={mixer}
+                  telemetry={telemetry}
+                  highlightedControls={highlightedControls}
+                  onEqChange={handleEqChange}
+                  onToggleKill={handleToggleKill}
+                  onFilterChange={handleFilterChange}
+                  onVolumeChange={handleVolumeChange}
+                  onCrossfaderChange={handleCrossfaderChange}
+                  onMasterVolumeChange={(val) => setMixer((prev) => ({ ...prev, masterVolume: val }))}
+                  onToggleMasterMute={() => setMixer((prev) => ({ ...prev, masterMuted: !prev.masterMuted }))}
+                  onToggleCuePfl={handleToggleCuePfl}
+                  onToggleCueMix={() =>
+                    setMixer((prev) => ({ ...prev, cueMix: prev.cueMix === 'stereo' ? 'split' : 'stereo' }))
+                  }
+                  onToggleCrossfaderCurve={() =>
+                    setMixer((prev) => ({
+                      ...prev,
+                      crossfaderCurve: prev.crossfaderCurve === 'blend' ? 'cut' : 'blend'
+                    }))
+                  }
+                  onTriggerAutoCrossfade={handleTriggerAutoCrossfade}
+                />
+              </div>
+
+              <div className={mobilePanel === 'B' ? 'block' : 'hidden xl:block'}>
+                <DeckUnit
+                  deck={decks.B}
+                  track={trackB}
+                  telemetry={telemetry.B}
+                  highlightedControls={highlightedControls}
+                  activeKeys={activeKeys}
+                  onTogglePlay={handleTogglePlay}
+                  onCue={handleCue}
+                  onSync={handleSync}
+                  onTempoChange={handleTempoChange}
+                  onNudgeStart={handleNudgeStart}
+                  onNudgeEnd={handleNudgeEnd}
+                  onScrub={handleScrub}
+                  onTriggerLoop={handleTriggerLoop}
+                  onExitLoop={handleExitLoop}
+                  onHotCue={handleHotCue}
+                  onToggleStem={handleToggleStem}
+                  onToggleSlip={handleToggleSlip}
+                  onVinylBrake={handleVinylBrake}
+                  onKeyShiftChange={handleKeyShiftChange}
+                  onToggleCuePfl={handleToggleCuePfl}
+                  onOpenCrateForDeck={(id) => {
+                    setCrateTargetDeck(id);
+                    setCrateOpen(true);
+                  }}
+                />
+              </div>
+            </section>
+          )}
+
+          {/* 4-Tab Studio Performance Suite (Beat FX & Sampler | Drum Sequencer | Gig & Drills | Setlist & MIDI) */}
           <div className={mobilePanel === 'fx' ? 'block' : 'hidden xl:block'}>
             <PerformanceRack
+              activeTab={studioTab}
+              onTabChange={setStudioTab}
               fx={fx}
               onFxChange={handleFxChange}
               onTriggerPad={handleTriggerPad}
@@ -1365,21 +2217,69 @@ export default function App() {
               recordedUrl={recordedUrl}
               onToggleRecord={handleToggleRecord}
               onClearRecording={handleClearRecording}
+              sequencer={sequencer}
+              sequencerStep={telemetry.sequencerStep}
+              syncedBpm={syncedSeqBpm}
+              onSequencerChange={setSequencer}
+              gigActive={gigActive}
+              gigSecondsLeft={gigSecondsLeft}
+              gigReport={gigReport}
+              onStartGig={handleStartGig}
+              onStopGig={finalizeGigReport}
+              activeDrillId={activeDrillId}
+              drillSecondsLeft={drillSecondsLeft}
+              completedDrills={completedDrills}
+              drillStatusMessage={drillStatusMessage}
+              onStartDrill={handleStartDrill}
+              onStopDrill={handleStopDrill}
+              allTracks={tracks}
+              setlistIds={setlistIds}
+              onAddToSetlist={handleAddToSetlist}
+              onRemoveFromSetlist={handleRemoveFromSetlist}
+              onSortSetlistHarmonic={handleSortSetlistHarmonic}
+              onLoadTrack={(deckId, track) => loadTrackOnDeck(deckId, track.id, 0, false)}
+              demoActive={demoActive}
+              demoCaption={demoCaption}
+              onToggleDemoTransition={handleToggleDemoTransition}
+              midiSupported={midiSupported}
+              midiConnected={midiConnected}
+              midiDevices={midiDevices}
+              midiError={midiError}
+              midiMapping={midiMapping}
+              midiLearningAction={midiLearningAction}
+              lastMidiMessage={lastMidiMessage}
+              onConnectMidi={handleConnectMidi}
+              onStartMidiLearn={setMidiLearningAction}
+              onClearMidiBinding={(action) =>
+                setMidiMapping((prev) => {
+                  const next = { ...prev };
+                  delete next[action];
+                  return next;
+                })
+              }
             />
           </div>
 
-          {/* Compact Utility Footer (desktop/tablet) */}
+          {/* Compact Utility Footer */}
           <footer className="hidden sm:flex mt-1 pt-3 border-t border-[#1A202D] flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <div className="flex items-center gap-3">
               <span className="flex items-center gap-1.5 text-slate-400">
                 <Disc3 className="w-3.5 h-3.5" />
-                <span>{readyTracks ? '10 Studio Grooves Loaded' : 'Synthesizing Studio Grooves...'}</span>
+                <span>{readyTracks ? '10 4-Stem Studio Grooves Ready' : 'Synthesizing 4-Stem Grooves...'}</span>
               </span>
               <span aria-hidden="true">·</span>
-              <span>Hover any knob, platter, or fader for interactive infotips</span>
+              <span>Hover any knob, stem, or fader for interactive infotips</span>
             </div>
 
             <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => handleOpenGuide('roadmap')}
+                className="hover:text-slate-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Zero-to-Hero Guide (G)</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1403,81 +2303,87 @@ export default function App() {
           </footer>
         </main>
 
-        {/* Mobile / Tablet Fixed Bottom Thumb-Zone Navigation Dock (<xl only, 56px tall = ~6.9% viewport) */}
-        <nav
-          aria-label="Mobile console switcher"
-          className="xl:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#222836] bg-[#0B0D12]/95 backdrop-blur-md pb-safe"
-        >
-          <div className="grid grid-cols-5 h-14 max-w-2xl mx-auto">
-            <button
-              type="button"
-              onClick={() => setMobilePanel('A')}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
-                mobilePanel === 'A' ? 'text-sky-400' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Disc3 className={`w-5 h-5 ${decks.A.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '4s' }} />
-              <span className="text-[10px] font-semibold tracking-tight">
-                Deck A{panelHasTarget.A && mobilePanel !== 'A' ? ' •' : ''}
-              </span>
-              {mobilePanel === 'A' && <span className="absolute top-0 inset-x-3 h-0.5 bg-sky-400 rounded-full" />}
-            </button>
+        {/* Mobile / Tablet Fixed Bottom Thumb-Zone Navigation Dock (<xl portrait only) */}
+        {!isPhoneLandscape && (
+          <nav
+            aria-label="Mobile console switcher"
+            className="xl:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#222836] bg-[#0B0D12]/95 backdrop-blur-md pb-safe"
+          >
+            <div className="grid grid-cols-5 h-14 max-w-2xl mx-auto">
+              <button
+                type="button"
+                onClick={() => setMobilePanel('A')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
+                  mobilePanel === 'A' ? 'text-sky-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Disc3 className={`w-5 h-5 ${decks.A.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '4s' }} />
+                <span className="text-[10px] font-semibold tracking-tight">
+                  Deck A{panelHasTarget.A && mobilePanel !== 'A' ? ' •' : ''}
+                </span>
+                {mobilePanel === 'A' && <span className="absolute top-0 inset-x-3 h-0.5 bg-sky-400 rounded-full" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setMobilePanel('mixer')}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
-                mobilePanel === 'mixer' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Sliders className="w-5 h-5" />
-              <span className="text-[10px] font-semibold tracking-tight">
-                Mixer{panelHasTarget.mixer && mobilePanel !== 'mixer' ? ' •' : ''}
-              </span>
-              {mobilePanel === 'mixer' && <span className="absolute top-0 inset-x-3 h-0.5 bg-emerald-400 rounded-full" />}
-            </button>
+              <button
+                type="button"
+                onClick={() => setMobilePanel('mixer')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
+                  mobilePanel === 'mixer' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sliders className="w-5 h-5" />
+                <span className="text-[10px] font-semibold tracking-tight">
+                  Mixer{panelHasTarget.mixer && mobilePanel !== 'mixer' ? ' •' : ''}
+                </span>
+                {mobilePanel === 'mixer' && <span className="absolute top-0 inset-x-3 h-0.5 bg-emerald-400 rounded-full" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setMobilePanel('B')}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
-                mobilePanel === 'B' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Disc3 className={`w-5 h-5 ${decks.B.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '4s' }} />
-              <span className="text-[10px] font-semibold tracking-tight">
-                Deck B{panelHasTarget.B && mobilePanel !== 'B' ? ' •' : ''}
-              </span>
-              {mobilePanel === 'B' && <span className="absolute top-0 inset-x-3 h-0.5 bg-amber-400 rounded-full" />}
-            </button>
+              <button
+                type="button"
+                onClick={() => setMobilePanel('B')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
+                  mobilePanel === 'B' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Disc3 className={`w-5 h-5 ${decks.B.isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '4s' }} />
+                <span className="text-[10px] font-semibold tracking-tight">
+                  Deck B{panelHasTarget.B && mobilePanel !== 'B' ? ' •' : ''}
+                </span>
+                {mobilePanel === 'B' && <span className="absolute top-0 inset-x-3 h-0.5 bg-amber-400 rounded-full" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setMobilePanel('fx')}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
-                mobilePanel === 'fx' ? 'text-purple-400' : fx.active || isRecording ? 'text-sky-300' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Sparkles className="w-5 h-5" />
-              <span className="text-[10px] font-semibold tracking-tight">
-                FX & Pads{panelHasTarget.fx && mobilePanel !== 'fx' ? ' •' : ''}
-              </span>
-              {mobilePanel === 'fx' && <span className="absolute top-0 inset-x-3 h-0.5 bg-purple-400 rounded-full" />}
-            </button>
+              <button
+                type="button"
+                onClick={() => setMobilePanel('fx')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors cursor-pointer ${
+                  mobilePanel === 'fx'
+                    ? 'text-purple-400'
+                    : fx.active || isRecording || sequencer.playing || gigActive
+                    ? 'text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="w-5 h-5" />
+                <span className="text-[10px] font-semibold tracking-tight">
+                  Studio{panelHasTarget.fx && mobilePanel !== 'fx' ? ' •' : ''}
+                </span>
+                {mobilePanel === 'fx' && <span className="absolute top-0 inset-x-3 h-0.5 bg-purple-400 rounded-full" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setCrateTargetDeck(mobilePanel === 'B' ? 'B' : mobilePanel === 'A' ? 'A' : null);
-                setCrateOpen(true);
-              }}
-              className="relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-            >
-              <FolderOpen className="w-5 h-5" />
-              <span className="text-[10px] font-semibold tracking-tight">Crate</span>
-            </button>
-          </div>
-        </nav>
+              <button
+                type="button"
+                onClick={() => {
+                  setCrateTargetDeck(mobilePanel === 'B' ? 'B' : mobilePanel === 'A' ? 'A' : null);
+                  setCrateOpen(true);
+                }}
+                className="relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+              >
+                <FolderOpen className="w-5 h-5" />
+                <span className="text-[10px] font-semibold tracking-tight">Crate</span>
+              </button>
+            </div>
+          </nav>
+        )}
 
         {/* Modals */}
         <TrackCrateDrawer
@@ -1493,6 +2399,16 @@ export default function App() {
         />
 
         <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+        <TutorialGuideModal
+          open={guideOpen}
+          initialTab={guideTab}
+          focusTermId={guideFocusTermId}
+          currentModuleIndex={moduleIndex}
+          completedModuleIds={completedModuleIds}
+          onClose={() => setGuideOpen(false)}
+          onStartModule={handleSelectModule}
+        />
       </div>
     </InfotipProvider>
   );

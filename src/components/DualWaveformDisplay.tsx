@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { djEngine } from '../audio/DJEngine';
-import { areKeysCompatible } from '../data/tracks';
+import { areKeysCompatible, shiftCamelotKey } from '../data/tracks';
 import { DeckId, DeckState, LiveTelemetry, TrackMeta, WaveformData } from '../types/dj';
 import { InfotipTarget } from './Infotip';
 
@@ -13,10 +14,12 @@ interface DualWaveformDisplayProps {
   waveformB: WaveformData | null;
   telemetry: LiveTelemetry;
   highlightedControls: string[];
+  blindMode: boolean;
+  onToggleBlindMode: () => void;
   onSeek: (deckId: DeckId, seconds: number) => void;
 }
 
-const WINDOW_SECONDS = 8.0; // visible seconds centered around playhead
+const WINDOW_SECONDS = 8.0;
 
 export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
   deckA,
@@ -27,12 +30,16 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
   waveformB,
   telemetry,
   highlightedControls,
+  blindMode,
+  onToggleBlindMode,
   onSeek
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<{ deck: DeckId; lastX: number } | null>(null);
+  const [peeking, setPeeking] = useState(false);
 
-  // Store latest props in refs so 60fps requestAnimationFrame loop never stutters
+  const isMasked = blindMode && !peeking;
+
   const stateRef = useRef({
     deckA,
     deckB,
@@ -62,11 +69,9 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
       const pxPerSec = w / WINDOW_SECONDS;
       const dur = wave?.duration || (track.bars * 4 * 60) / track.bpm;
 
-      // Lane background
       ctx.fillStyle = '#07090F';
       ctx.fillRect(0, yTop, w, laneH);
 
-      // Subtle center baseline
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -74,7 +79,6 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
       ctx.lineTo(w, midY);
       ctx.stroke();
 
-      // Active Loop Highlight Region
       if (deck.loopActive && deck.loopEnd > deck.loopStart) {
         for (let wrap = -1; wrap <= 1; wrap++) {
           const sTime = deck.loopStart + wrap * dur;
@@ -96,7 +100,6 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
         }
       }
 
-      // Draw 3-band spectral waveform bars
       if (wave) {
         const barStep = 3;
         const maxAmp = laneH * 0.42;
@@ -111,24 +114,20 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
           const mVal = wave.mid[bin];
           const hVal = wave.high[bin];
 
-          // Respect EQ cuts visually so learner sees frequency sculpting live!
-          const lowScale = deck.killLow ? 0.08 : Math.max(0.15, (deck.eqLow + 26) / 30);
-          const midScale = deck.killMid ? 0.08 : Math.max(0.15, (deck.eqMid + 26) / 30);
-          const highScale = deck.killHigh ? 0.08 : Math.max(0.15, (deck.eqHigh + 26) / 30);
+          const lowScale = (deck.killLow || !deck.stems.bass) ? 0.08 : Math.max(0.15, (deck.eqLow + 26) / 30);
+          const midScale = (deck.killMid || !deck.stems.synth) ? 0.08 : Math.max(0.15, (deck.eqMid + 26) / 30);
+          const highScale = (deck.killHigh || !deck.stems.hats) ? 0.08 : Math.max(0.15, (deck.eqHigh + 26) / 30);
 
           const lowH = lVal * maxAmp * lowScale;
           const midH = mVal * maxAmp * 0.85 * midScale;
           const highH = hVal * maxAmp * 0.65 * highScale;
 
-          // Low band (deep deck hue)
           ctx.fillStyle = deck.id === 'A' ? 'rgba(14, 165, 233, 0.55)' : 'rgba(217, 119, 6, 0.55)';
           ctx.fillRect(x, midY - lowH, 2, lowH * 2);
 
-          // Mid band (bright core)
           ctx.fillStyle = deck.id === 'A' ? 'rgba(125, 211, 252, 0.85)' : 'rgba(251, 191, 36, 0.85)';
           ctx.fillRect(x, midY - midH, 2, midH * 2);
 
-          // High band (crisp transient sparkle)
           if (highH > 1.5) {
             ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
             ctx.fillRect(x, midY - highH, 1.5, highH * 2);
@@ -136,7 +135,6 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
         }
       }
 
-      // Draw Beat Grid Ticks (Downbeats in red/coral, quarter beats in subtle slate)
       const beatDur = 60 / track.bpm;
       const startBeat = Math.floor((pos - WINDOW_SECONDS / 2) / beatDur) - 1;
       const endBeat = Math.ceil((pos + WINDOW_SECONDS / 2) / beatDur) + 1;
@@ -161,7 +159,6 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
         }
       }
 
-      // Draw Hot Cue Flags
       deck.hotCues.forEach((cueTime, idx) => {
         if (cueTime === null) return;
         for (let wrap = -1; wrap <= 1; wrap++) {
@@ -205,13 +202,11 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
 
           drawDeckLane(ctx, dA, tA, wA, posA, 0, laneH, w, '#38BDF8');
 
-          // Center horizontal seam
           ctx.fillStyle = '#1D2332';
           ctx.fillRect(0, laneH, w, dividerH);
 
           drawDeckLane(ctx, dB, tB, wB, posB, laneH + dividerH, laneH, w, '#F59E0B');
 
-          // Shared crisp vertical center Playhead Needle
           const centerX = w / 2;
           ctx.strokeStyle = '#FFFFFF';
           ctx.lineWidth = 2;
@@ -220,7 +215,6 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
           ctx.lineTo(centerX, h);
           ctx.stroke();
 
-          // Playhead top & bottom triangles
           ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
           ctx.moveTo(centerX - 5, 0);
@@ -240,6 +234,7 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isMasked) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relY = e.clientY - rect.top;
     const deck: DeckId = relY < rect.height / 2 ? 'A' : 'B';
@@ -272,13 +267,13 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
   const bpmMatched = telemetry.bpmDelta <= 0.45;
   const phaseLocked = bothPlaying && bpmMatched && telemetry.phaseErrorPct <= 14;
 
-  const hasBothKeys = trackA.camelotKey !== '—' && trackB.camelotKey !== '—';
-  const isSameKey = hasBothKeys && trackA.camelotKey === trackB.camelotKey;
-  const isHarmonicMatch = hasBothKeys && areKeysCompatible(trackA.camelotKey, trackB.camelotKey);
+  const keyA = shiftCamelotKey(trackA.camelotKey, deckA.keyShift);
+  const keyB = shiftCamelotKey(trackB.camelotKey, deckB.keyShift);
+  const hasBothKeys = keyA !== '—' && keyB !== '—';
+  const isSameKey = hasBothKeys && keyA === keyB;
+  const isHarmonicMatch = hasBothKeys && areKeysCompatible(keyA, keyB);
 
-  // Map phaseOffset (-0.5..+0.5) to marker X percentage (10%..90%)
   const phaseMarkerLeft = Math.max(8, Math.min(92, 50 + telemetry.phaseOffset * 84));
-
   const phaseHighlight = highlightedControls.includes('phaseMeter');
   const waveHighlight = highlightedControls.includes('waveforms');
 
@@ -287,7 +282,7 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
       aria-label="Dual waveforms and beatmatch phase monitor"
       className="rounded-xl border border-[#222836] bg-[#11151E] overflow-hidden"
     >
-      {/* Top Beatmatch & Phase Alignment Bar */}
+      {/* Top Beatmatch, Phase Alignment & Blind Mode Bar */}
       <InfotipTarget tipId="phaseMeter">
         <div
           className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 sm:px-4 py-2 border-b border-[#1E2432] bg-[#0D1017] ${
@@ -296,45 +291,44 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
         >
           {/* Left Deck A BPM telemetry */}
           <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs">
-            <span className="font-mono font-semibold text-sky-400 whitespace-nowrap">
-              A · {deckA.effectiveBpm.toFixed(1)}
+            <span className="font-mono font-semibold text-sky-400 whitespace-nowrap tabular-nums">
+              A · {isMasked ? '•••' : deckA.effectiveBpm.toFixed(1)}
               <span className="hidden sm:inline"> BPM</span>
             </span>
-            <span className="hidden md:inline text-slate-600" aria-hidden="true">
-              /
-            </span>
-            <span className="hidden md:inline font-mono text-slate-400">
-              Bar {telemetry.A.bar}.{telemetry.A.beatInBar}
+            <span className="hidden md:inline text-slate-600" aria-hidden="true">/</span>
+            <span className="hidden md:inline font-mono text-slate-400 tabular-nums">
+              Bar {isMasked ? '•.•' : `${telemetry.A.bar}.${telemetry.A.beatInBar}`}
             </span>
           </div>
 
           {/* Center Phase Alignment Bar */}
-          <div className="flex items-center gap-2 sm:gap-3 flex-1 max-w-md min-w-[170px] order-3 sm:order-2 w-full sm:w-auto">
-            <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 whitespace-nowrap">
-              Δ {telemetry.bpmDelta.toFixed(1)}
+          <div className="flex items-center gap-2 sm:gap-3 flex-1 max-w-md min-w-[160px] order-3 sm:order-2 w-full sm:w-auto">
+            <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+              Δ {isMasked ? '••' : telemetry.bpmDelta.toFixed(1)}
             </span>
 
             <div className="relative flex-1 h-3 rounded bg-[#07090F] border border-[#23293A] overflow-hidden">
-              {/* Target sweet spot center zone */}
               <div className="absolute inset-y-0 left-[43%] right-[43%] bg-emerald-500/15 border-x border-emerald-500/35" />
-              {/* Center hairline */}
               <div className="absolute inset-y-0 left-1/2 w-[1px] bg-slate-500/50" />
-              {/* Live phase marker */}
-              <div
-                style={{ left: `${phaseMarkerLeft}%` }}
-                className={`absolute top-0.5 bottom-0.5 w-2 -ml-1 rounded-xs transition-colors duration-100 ${
-                  phaseLocked
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]'
-                    : bothPlaying
-                    ? 'bg-amber-400'
-                    : 'bg-slate-600'
-                }`}
-              />
+              {!isMasked && (
+                <div
+                  style={{ left: `${phaseMarkerLeft}%` }}
+                  className={`absolute top-0.5 bottom-0.5 w-2 -ml-1 rounded-xs transition-colors duration-100 ${
+                    phaseLocked
+                      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]'
+                      : bothPlaying
+                      ? 'bg-amber-400'
+                      : 'bg-slate-600'
+                  }`}
+                />
+              )}
             </div>
 
             <span
               className={`font-mono text-[10px] sm:text-[11px] font-semibold whitespace-nowrap ${
-                phaseLocked
+                isMasked
+                  ? 'text-sky-300'
+                  : phaseLocked
                   ? 'text-emerald-400'
                   : bothPlaying && bpmMatched
                   ? 'text-amber-300'
@@ -343,7 +337,9 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
                   : 'text-slate-500'
               }`}
             >
-              {!bothPlaying
+              {isMasked
+                ? 'BY EAR'
+                : !bothPlaying
                 ? 'STANDBY'
                 : phaseLocked
                 ? 'LOCKED'
@@ -355,18 +351,41 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
             </span>
           </div>
 
-          {/* Right Deck B BPM telemetry */}
-          <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs order-2 sm:order-3">
-            <span className="hidden md:inline font-mono text-slate-400">
-              Bar {telemetry.B.bar}.{telemetry.B.beatInBar}
-            </span>
-            <span className="hidden md:inline text-slate-600" aria-hidden="true">
-              /
-            </span>
-            <span className="font-mono font-semibold text-amber-400 whitespace-nowrap">
-              B · {deckB.effectiveBpm.toFixed(1)}
+          {/* Right Deck B BPM + Blind Mode / Peek Controls */}
+          <div className="flex items-center gap-2 text-[11px] sm:text-xs order-2 sm:order-3">
+            <span className="font-mono font-semibold text-amber-400 whitespace-nowrap tabular-nums">
+              B · {isMasked ? '•••' : deckB.effectiveBpm.toFixed(1)}
               <span className="hidden sm:inline"> BPM</span>
             </span>
+
+            <InfotipTarget tipId="blindMode">
+              <div className="flex items-center gap-1 ml-1">
+                <button
+                  type="button"
+                  onClick={onToggleBlindMode}
+                  className={`px-2 py-1 rounded border font-mono text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                    blindMode
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/60'
+                      : 'bg-[#141925] text-slate-400 border-[#252D40] hover:text-slate-200'
+                  }`}
+                >
+                  {blindMode ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  <span>Blind</span>
+                </button>
+                {blindMode && (
+                  <button
+                    type="button"
+                    onPointerDown={() => setPeeking(true)}
+                    onPointerUp={() => setPeeking(false)}
+                    onPointerLeave={() => setPeeking(false)}
+                    onPointerCancel={() => setPeeking(false)}
+                    className="px-2 py-1 rounded border border-amber-400/50 bg-amber-500/15 text-amber-300 font-mono text-[10px] font-semibold cursor-pointer select-none touch-none"
+                  >
+                    Peek
+                  </button>
+                )}
+              </div>
+            </InfotipTarget>
           </div>
         </div>
       </InfotipTarget>
@@ -383,89 +402,110 @@ export const DualWaveformDisplay: React.FC<DualWaveformDisplayProps> = ({
             className="w-full h-full block cursor-ew-resize touch-none"
           />
 
+          {/* Blind Ear-Training Veil */}
+          {isMasked && (
+            <div className="absolute inset-0 z-20 bg-[#090C13]/95 backdrop-blur-sm flex flex-col items-center justify-center gap-1.5 px-4 text-center">
+              <div className="flex items-center gap-2 font-mono text-xs font-semibold text-sky-300">
+                <EyeOff className="w-4 h-4" />
+                <span>BLIND EAR-TRAINING MODE ACTIVE</span>
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-400 max-w-md">
+                Waveforms, BPM readouts, and phase bars are hidden. Listen closely to the kicks, adjust Tempo &amp; Nudge by ear, or hold <strong className="text-amber-300">Peek</strong> to check your alignment.
+              </p>
+            </div>
+          )}
+
           {/* Deck A Live BPM & Camelot Key Overlay */}
-          <div
-            aria-label={`Deck A ${deckA.effectiveBpm.toFixed(1)} BPM, Camelot Key ${trackA.camelotKey}`}
-            className="pointer-events-none absolute top-1.5 left-2 z-10 flex items-center gap-1.5 sm:gap-2 rounded bg-[#07090F]/85 backdrop-blur-[2px] border border-[#22293A]/90 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono leading-tight shadow-sm"
-          >
-            <span className="font-semibold text-sky-400">A</span>
-            <span className="text-slate-600" aria-hidden="true">·</span>
-            <span className="text-slate-100 font-semibold tabular-nums">
-              {deckA.effectiveBpm.toFixed(1)} BPM
-            </span>
-            <span className="text-slate-600" aria-hidden="true">·</span>
-            <span
-              className={`font-semibold ${
-                isHarmonicMatch ? 'text-emerald-400' : 'text-sky-300'
-              }`}
+          {!isMasked && (
+            <div
+              aria-label={`Deck A ${deckA.effectiveBpm.toFixed(1)} BPM, Camelot Key ${keyA}`}
+              className="pointer-events-none absolute top-1.5 left-2 z-10 flex items-center gap-1.5 sm:gap-2 rounded bg-[#07090F]/85 backdrop-blur-[2px] border border-[#22293A]/90 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono leading-tight shadow-sm"
             >
-              {trackA.camelotKey}
-            </span>
-            <span className="hidden md:inline text-slate-400 font-sans text-[10px]">
-              {trackA.musicalKey}
-            </span>
-          </div>
+              <span className="font-semibold text-sky-400">A</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="text-slate-100 font-semibold tabular-nums">
+                {deckA.effectiveBpm.toFixed(1)} BPM
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className={`font-semibold ${isHarmonicMatch ? 'text-emerald-400' : 'text-sky-300'}`}>
+                {keyA}
+              </span>
+              {deckA.keyShift !== 0 && (
+                <span className="text-emerald-300 text-[9px]">
+                  {deckA.keyShift > 0 ? `+${deckA.keyShift}st` : `${deckA.keyShift}st`}
+                </span>
+              )}
+              <span className="hidden md:inline text-slate-400 font-sans text-[10px]">
+                {trackA.musicalKey}
+              </span>
+            </div>
+          )}
 
           {/* Deck B Live BPM & Camelot Key Overlay */}
-          <div
-            aria-label={`Deck B ${deckB.effectiveBpm.toFixed(1)} BPM, Camelot Key ${trackB.camelotKey}`}
-            className="pointer-events-none absolute top-[calc(50%+6px)] left-2 z-10 flex items-center gap-1.5 sm:gap-2 rounded bg-[#07090F]/85 backdrop-blur-[2px] border border-[#22293A]/90 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono leading-tight shadow-sm"
-          >
-            <span className="font-semibold text-amber-400">B</span>
-            <span className="text-slate-600" aria-hidden="true">·</span>
-            <span className="text-slate-100 font-semibold tabular-nums">
-              {deckB.effectiveBpm.toFixed(1)} BPM
-            </span>
-            <span className="text-slate-600" aria-hidden="true">·</span>
-            <span
-              className={`font-semibold ${
-                isHarmonicMatch ? 'text-emerald-400' : 'text-amber-300'
-              }`}
+          {!isMasked && (
+            <div
+              aria-label={`Deck B ${deckB.effectiveBpm.toFixed(1)} BPM, Camelot Key ${keyB}`}
+              className="pointer-events-none absolute top-[calc(50%+6px)] left-2 z-10 flex items-center gap-1.5 sm:gap-2 rounded bg-[#07090F]/85 backdrop-blur-[2px] border border-[#22293A]/90 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono leading-tight shadow-sm"
             >
-              {trackB.camelotKey}
-            </span>
-            <span className="hidden md:inline text-slate-400 font-sans text-[10px]">
-              {trackB.musicalKey}
-            </span>
-          </div>
+              <span className="font-semibold text-amber-400">B</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="text-slate-100 font-semibold tabular-nums">
+                {deckB.effectiveBpm.toFixed(1)} BPM
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className={`font-semibold ${isHarmonicMatch ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {keyB}
+              </span>
+              {deckB.keyShift !== 0 && (
+                <span className="text-emerald-300 text-[9px]">
+                  {deckB.keyShift > 0 ? `+${deckB.keyShift}st` : `${deckB.keyShift}st`}
+                </span>
+              )}
+              <span className="hidden md:inline text-slate-400 font-sans text-[10px]">
+                {trackB.musicalKey}
+              </span>
+            </div>
+          )}
 
           {/* Right-Edge Harmonic Mixing Compatibility Overlay */}
-          <div
-            aria-label={
-              isSameKey
-                ? `Exact harmonic key match ${trackA.camelotKey}`
-                : isHarmonicMatch
-                ? `Harmonic Camelot match between ${trackA.camelotKey} and ${trackB.camelotKey}`
-                : `Key contrast between ${trackA.camelotKey} and ${trackB.camelotKey}`
-            }
-            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1.5 rounded bg-[#07090F]/88 backdrop-blur-[2px] border border-[#242C3F] px-2 py-1 text-[10px] sm:text-[11px] font-mono leading-none shadow-md"
-          >
-            {!hasBothKeys ? (
-              <span className="text-slate-400">KEY · —</span>
-            ) : isSameKey ? (
-              <>
-                <span className="text-emerald-400 font-semibold">KEY LOCK</span>
-                <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
-                <span className="hidden sm:inline text-emerald-300">{trackA.camelotKey}</span>
-              </>
-            ) : isHarmonicMatch ? (
-              <>
-                <span className="text-emerald-400 font-semibold">HARMONIC</span>
-                <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
-                <span className="hidden sm:inline text-emerald-300">
-                  {trackA.camelotKey}↔{trackB.camelotKey}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="text-amber-300 font-semibold">KEY SHIFT</span>
-                <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
-                <span className="hidden sm:inline text-slate-300">
-                  {trackA.camelotKey}/{trackB.camelotKey}
-                </span>
-              </>
-            )}
-          </div>
+          {!isMasked && (
+            <div
+              aria-label={
+                isSameKey
+                  ? `Exact harmonic key match ${keyA}`
+                  : isHarmonicMatch
+                  ? `Harmonic Camelot match between ${keyA} and ${keyB}`
+                  : `Key contrast between ${keyA} and ${keyB}`
+              }
+              className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1.5 rounded bg-[#07090F]/88 backdrop-blur-[2px] border border-[#242C3F] px-2 py-1 text-[10px] sm:text-[11px] font-mono leading-none shadow-md"
+            >
+              {!hasBothKeys ? (
+                <span className="text-slate-400">KEY · —</span>
+              ) : isSameKey ? (
+                <>
+                  <span className="text-emerald-400 font-semibold">KEY LOCK</span>
+                  <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline text-emerald-300">{keyA}</span>
+                </>
+              ) : isHarmonicMatch ? (
+                <>
+                  <span className="text-emerald-400 font-semibold">HARMONIC</span>
+                  <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline text-emerald-300">
+                    {keyA}↔{keyB}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-amber-300 font-semibold">KEY SHIFT</span>
+                  <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline text-slate-300">
+                    {keyA}/{keyB}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </InfotipTarget>
     </section>

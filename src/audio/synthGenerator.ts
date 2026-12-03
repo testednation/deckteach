@@ -266,7 +266,7 @@ function triggerPluck(
   osc.stop(time + dur + 0.02);
 }
 
-/** Synthesize a complete, loop-seamless 16-bar studio groove AudioBuffer */
+/** Synthesize a complete, loop-seamless 16-bar 4-stem studio groove AudioBuffer (ch0=Drums, ch1=Bass, ch2=Synth, ch3=Hats) */
 export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuffer> {
   const beatDur = 60 / track.bpm;
   const stepDur = beatDur / 4; // 16th note
@@ -274,20 +274,28 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
   const totalSteps = totalBeats * 4;
   const duration = totalBeats * beatDur;
 
-  const ctx = new OfflineAudioContext(2, Math.ceil(duration * SAMPLE_RATE), SAMPLE_RATE);
+  // 4-channel OfflineAudioContext renders all 4 discrete stems sample-accurately in one pass
+  const ctx = new OfflineAudioContext(4, Math.ceil(duration * SAMPLE_RATE), SAMPLE_RATE);
 
-  // Warm bus compressor so grooves punch cleanly like mastered club tracks
-  const comp = ctx.createDynamicsCompressor();
-  comp.threshold.setValueAtTime(-12, 0);
-  comp.knee.setValueAtTime(10, 0);
-  comp.ratio.setValueAtTime(4, 0);
-  comp.attack.setValueAtTime(0.005, 0);
-  comp.release.setValueAtTime(0.12, 0);
+  const makeStemBus = (gainVal: number) => {
+    const g = ctx.createGain();
+    g.channelCount = 1;
+    g.channelCountMode = 'explicit';
+    g.gain.setValueAtTime(gainVal, 0);
+    return g;
+  };
 
-  const masterOut = ctx.createGain();
-  masterOut.gain.setValueAtTime(0.88, 0);
-  comp.connect(masterOut);
-  masterOut.connect(ctx.destination);
+  const drumsBus = makeStemBus(0.86);
+  const bassBus = makeStemBus(0.88);
+  const synthBus = makeStemBus(0.88);
+  const hatsBus = makeStemBus(0.84);
+
+  const merger = ctx.createChannelMerger(4);
+  drumsBus.connect(merger, 0, 0);
+  bassBus.connect(merger, 0, 1);
+  synthBus.connect(merger, 0, 2);
+  hatsBus.connect(merger, 0, 3);
+  merger.connect(ctx.destination);
 
   const noiseBuf = createNoiseBuffer(ctx, 0.35, track.bpm * 17 + track.title.length * 31);
 
@@ -295,94 +303,85 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
     const t = step * stepDur;
     const bar = Math.floor(step / 16); // 0..15
     const stepInBar = step % 16; // 0..15
-    const beatInBar = Math.floor(stepInBar / 4); // 0..3
     const isQuarter = stepInBar % 4 === 0;
     const phraseProg = (bar % 8) / 8; // evolving filter movement
 
     if (track.synthPreset === 'midnight_pulse') {
       // Deep House (122 BPM, A Minor - 8A)
-      if (isQuarter) triggerKick(ctx, comp, t, 145, 45, 0.32, 0.72);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.14, 0.12);
-      if (stepInBar % 2 === 1) triggerHat(ctx, comp, noiseBuf, t, false, 0.06, -0.18);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.19);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 145, 45, 0.32, 0.72);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.14, 0.12);
+      if (stepInBar % 2 === 1) triggerHat(ctx, hatsBus, noiseBuf, t, false, 0.06, -0.18);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.19);
 
-      // Deep warm sub bass pattern (Am9 -> Fmaj7 -> G6 -> Em7)
-      const roots = [33, 33, 29, 31]; // A1, A1, F1, G1
-      const root = roots[Math.floor((bar % 4))];
+      const roots = [33, 33, 29, 31];
+      const root = roots[Math.floor(bar % 4)];
       if (stepInBar === 0 || stepInBar === 3 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
         const note = stepInBar === 14 ? root + 7 : stepInBar === 6 ? root + 3 : root;
-        triggerBassNote(ctx, comp, t, note, stepDur * 2.2, 'sawtooth', 320 + phraseProg * 140, 2.5, 0.38);
+        triggerBassNote(ctx, bassBus, t, note, stepDur * 2.2, 'sawtooth', 320 + phraseProg * 140, 2.5, 0.38);
       }
 
-      // Lush Rhodes-style deep house chord stabs
       const chords: number[][] = [
-        [57, 60, 64, 67, 71], // Am9
         [57, 60, 64, 67, 71],
-        [53, 57, 60, 64, 67], // Fmaj9
-        [55, 59, 62, 64, 67]  // G6
+        [57, 60, 64, 67, 71],
+        [53, 57, 60, 64, 67],
+        [55, 59, 62, 64, 67]
       ];
       if (stepInBar === 0 || stepInBar === 6 || (bar % 2 === 1 && stepInBar === 11)) {
         triggerChordStab(
           ctx,
-          comp,
+          synthBus,
           t,
           chords[bar % 4],
           stepDur * (stepInBar === 0 ? 5.5 : 3.2),
           900 + phraseProg * 750,
-          0.11,
+          0.12,
           'triangle',
           stepInBar === 6 ? -0.25 : 0.2
         );
       }
 
-      // Evolving high shimmer arp in bars 8..15
-      if (bar >= 8 && (stepInBar % 2 === 0)) {
+      if (bar >= 8 && stepInBar % 2 === 0) {
         const arpNotes = [69, 72, 76, 79, 76, 72, 74, 71];
-        triggerPluck(ctx, comp, t, arpNotes[(step / 2) % arpNotes.length], stepDur * 1.6, 1400 + phraseProg * 900, 0.065, ((step % 4) - 1.5) * 0.25);
+        triggerPluck(ctx, synthBus, t, arpNotes[(step / 2) % arpNotes.length], stepDur * 1.6, 1400 + phraseProg * 900, 0.075, ((step % 4) - 1.5) * 0.25);
       }
     } else if (track.synthPreset === 'solar_drift') {
       // Melodic Techno (126 BPM, A Minor - 8A)
-      if (isQuarter) triggerKick(ctx, comp, t, 170, 48, 0.28, 0.78);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.16, -0.1);
-      if (stepInBar % 2 === 0) triggerHat(ctx, comp, noiseBuf, t, false, 0.055, 0.18);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.22);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 170, 48, 0.28, 0.78);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.16, -0.1);
+      if (stepInBar % 2 === 0) triggerHat(ctx, hatsBus, noiseBuf, t, false, 0.055, 0.18);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.22);
 
-      // Driving rolling 16th-note techno bass (offbeat rolling pulse)
-      const bassRoots = [33, 33, 36, 31]; // A1, A1, C2, G1
-      const r = bassRoots[Math.floor((bar % 4))];
+      const bassRoots = [33, 33, 36, 31];
+      const r = bassRoots[Math.floor(bar % 4)];
       if (stepInBar % 4 !== 0) {
         const oct = stepInBar % 4 === 3 ? 12 : 0;
-        triggerBassNote(ctx, comp, t, r + oct, stepDur * 0.92, 'sawtooth', 420 + phraseProg * 360, 4.2, 0.34);
+        triggerBassNote(ctx, bassBus, t, r + oct, stepDur * 0.92, 'sawtooth', 420 + phraseProg * 360, 4.2, 0.34);
       }
 
-      // Hypnotic resonant melodic techno arp
       const motif = [69, 72, 76, 72, 81, 76, 74, 72, 69, 72, 76, 79, 76, 74, 72, 71];
       if (stepInBar % 2 === 0 || (bar >= 4 && stepInBar % 4 === 3)) {
         const n = motif[stepInBar % motif.length];
-        triggerPluck(ctx, comp, t, n, stepDur * 1.8, 1200 + phraseProg * 1400, 0.095, Math.sin(step * 0.5) * 0.35);
+        triggerPluck(ctx, synthBus, t, n, stepDur * 1.8, 1200 + phraseProg * 1400, 0.105, Math.sin(step * 0.5) * 0.35);
       }
 
-      // Atmospheric dark pad every 2 bars
       if (stepInBar === 0 && bar % 2 === 0) {
-        triggerChordStab(ctx, comp, t, [57, 64, 69, 72], beatDur * 6, 750 + phraseProg * 500, 0.075, 'sawtooth', 0);
+        triggerChordStab(ctx, synthBus, t, [57, 64, 69, 72], beatDur * 6, 750 + phraseProg * 500, 0.085, 'sawtooth', 0);
       }
     } else if (track.synthPreset === 'velvet_groove') {
       // Funky Nu-Disco (118 BPM, E Minor - 9A)
-      if (isQuarter) triggerKick(ctx, comp, t, 150, 50, 0.25, 0.72);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.17, 0.14);
-      triggerHat(ctx, comp, noiseBuf, t, false, stepInBar % 2 === 0 ? 0.065 : 0.04, -0.14);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.24);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 150, 50, 0.25, 0.72);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.17, 0.14);
+      triggerHat(ctx, hatsBus, noiseBuf, t, false, stepInBar % 2 === 0 ? 0.065 : 0.04, -0.14);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.24);
 
-      // Bouncy octave disco bassline (Em -> C -> D -> Bm)
-      const roots = [40, 36, 38, 35]; // E2, C2, D2, B1
+      const roots = [40, 36, 38, 35];
       const r = roots[bar % 4];
       const pattern = [0, -1, 12, 0, -1, 0, 12, -1, 0, -1, 12, 7, -1, 10, 12, -1];
       const interval = pattern[stepInBar];
       if (interval >= 0) {
-        triggerBassNote(ctx, comp, t, r + interval, stepDur * 1.15, 'sawtooth', 620 + phraseProg * 280, 2.2, 0.36);
+        triggerBassNote(ctx, bassBus, t, r + interval, stepDur * 1.15, 'sawtooth', 620 + phraseProg * 280, 2.2, 0.36);
       }
 
-      // Funky syncopated disco chord stabs
       const chords = [
         [64, 67, 71, 74],
         [60, 64, 67, 71],
@@ -390,133 +389,119 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
         [59, 62, 66, 71]
       ];
       if (stepInBar === 2 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
-        triggerChordStab(ctx, comp, t, chords[bar % 4], stepDur * 1.7, 1900, 0.11, 'triangle', stepInBar % 4 === 2 ? 0.28 : -0.28);
+        triggerChordStab(ctx, synthBus, t, chords[bar % 4], stepDur * 1.7, 1900, 0.12, 'triangle', stepInBar % 4 === 2 ? 0.28 : -0.28);
       }
     } else if (track.synthPreset === 'warehouse_94') {
       // Classic Acid House (128 BPM, D Minor - 7A)
-      if (isQuarter) triggerKick(ctx, comp, t, 185, 46, 0.27, 0.8);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.19, 0.1);
-      if (stepInBar % 2 === 1) triggerHat(ctx, comp, noiseBuf, t, false, 0.075, -0.15);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.26);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 185, 46, 0.27, 0.8);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.19, 0.1);
+      if (stepInBar % 2 === 1) triggerHat(ctx, hatsBus, noiseBuf, t, false, 0.075, -0.15);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.26);
 
-      // Squelchy 303 Acid bassline
       const acidNotes = [38, 38, 50, 38, 41, 38, 45, 50, 38, 48, 38, 41, 45, 38, 50, 48];
       const acidAccents = [1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0];
       if (stepInBar % 2 === 0 || acidAccents[stepInBar]) {
         const res = 7.5 + phraseProg * 5.5;
         const cut = (acidAccents[stepInBar] ? 950 : 480) + phraseProg * 750;
-        triggerBassNote(ctx, comp, t, acidNotes[stepInBar], stepDur * 0.9, 'sawtooth', cut, res, 0.34);
+        triggerBassNote(ctx, bassBus, t, acidNotes[stepInBar], stepDur * 0.9, 'sawtooth', cut, res, 0.34);
       }
 
-      // Raw house organ stab on beat 1 & offbeat
       if (stepInBar === 0 || (bar % 2 === 1 && stepInBar === 10)) {
-        triggerChordStab(ctx, comp, t, [62, 65, 69, 72], stepDur * 2.4, 1600, 0.095, 'square', bar % 2 === 0 ? -0.2 : 0.2);
+        triggerChordStab(ctx, synthBus, t, [62, 65, 69, 72], stepDur * 2.4, 1600, 0.105, 'square', bar % 2 === 0 ? -0.2 : 0.2);
       }
     } else if (track.synthPreset === 'afterhours_haze') {
       // Minimal Tech (124 BPM, A Minor - 8A)
-      if (isQuarter) triggerKick(ctx, comp, t, 155, 44, 0.3, 0.76);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.13, -0.16);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 155, 44, 0.3, 0.76);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.13, -0.16);
       if (stepInBar === 3 || stepInBar === 7 || stepInBar === 11 || stepInBar === 15) {
-        triggerHat(ctx, comp, noiseBuf, t, false, 0.075, 0.22);
+        triggerHat(ctx, hatsBus, noiseBuf, t, false, 0.075, 0.22);
       }
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.16);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.16);
 
-      // Hypnotic minimal sub groove
       if (stepInBar === 2 || stepInBar === 6 || stepInBar === 10 || stepInBar === 14) {
         const note = stepInBar === 14 ? 36 : stepInBar === 10 ? 31 : 33;
-        triggerBassNote(ctx, comp, t, note, stepDur * 1.8, 'triangle', 260 + phraseProg * 120, 2.0, 0.44);
+        triggerBassNote(ctx, bassBus, t, note, stepDur * 1.8, 'triangle', 260 + phraseProg * 120, 2.0, 0.44);
       }
 
-      // Dub chord echo stab (great for looping!)
       if (stepInBar === 3 || stepInBar === 6 || stepInBar === 9) {
         const decayFactor = stepInBar === 3 ? 1 : stepInBar === 6 ? 0.55 : 0.28;
         triggerChordStab(
           ctx,
-          comp,
+          synthBus,
           t,
           [57, 60, 64, 67],
           stepDur * 2.0,
           1100 * decayFactor + 350,
-          0.11 * decayFactor,
+          0.12 * decayFactor,
           'sawtooth',
           stepInBar === 6 ? -0.35 : 0.35
         );
       }
     } else if (track.synthPreset === 'sunset_breeze') {
       // Afro / Organic House (120 BPM, E Minor - 9A)
-      if (isQuarter) triggerKick(ctx, comp, t, 138, 46, 0.28, 0.72);
-      // Syncopated organic shaker groove
-      triggerHat(ctx, comp, noiseBuf, t, false, stepInBar % 4 === 2 ? 0.11 : 0.045, (stepInBar % 2 === 0 ? -0.22 : 0.22));
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.15);
-      // Conga/wood percussion syncopation
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 138, 46, 0.28, 0.72);
+      triggerHat(ctx, hatsBus, noiseBuf, t, false, stepInBar % 4 === 2 ? 0.11 : 0.045, stepInBar % 2 === 0 ? -0.22 : 0.22);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.15);
       if (stepInBar === 3 || stepInBar === 6 || stepInBar === 11 || stepInBar === 14) {
-        triggerPluck(ctx, comp, t, stepInBar === 6 ? 55 : 52, stepDur * 0.6, 650, 0.13, stepInBar > 8 ? 0.3 : -0.3);
+        triggerPluck(ctx, hatsBus, t, stepInBar === 6 ? 55 : 52, stepDur * 0.6, 650, 0.13, stepInBar > 8 ? 0.3 : -0.3);
       }
 
-      // Warm rolling Afro sub bass (Em -> C -> D -> Em)
       const roots = [40, 40, 36, 38];
       const r = roots[bar % 4] - 12;
       if (stepInBar === 0 || stepInBar === 6 || stepInBar === 10) {
-        triggerBassNote(ctx, comp, t, r, stepDur * 2.6, 'triangle', 260 + phraseProg * 120, 1.5, 0.44);
+        triggerBassNote(ctx, bassBus, t, r, stepDur * 2.6, 'triangle', 260 + phraseProg * 120, 1.5, 0.44);
       }
 
-      // Melodic marimba/kalimba plucks
       const kalimba = [64, 67, 71, 74, 71, 67, 69, 64];
       if (stepInBar === 0 || stepInBar === 3 || stepInBar === 6 || stepInBar === 8 || stepInBar === 11 || stepInBar === 14) {
         const note = kalimba[(step + bar) % kalimba.length];
-        triggerPluck(ctx, comp, t, note, stepDur * 1.4, 1500 + phraseProg * 800, 0.1, Math.sin(step) * 0.35);
+        triggerPluck(ctx, synthBus, t, note, stepDur * 1.4, 1500 + phraseProg * 800, 0.11, Math.sin(step) * 0.35);
       }
       if (stepInBar === 0 && bar % 2 === 0) {
-        triggerChordStab(ctx, comp, t, [52, 59, 64, 67], beatDur * 5, 950, 0.08, 'triangle', 0);
+        triggerChordStab(ctx, synthBus, t, [52, 59, 64, 67], beatDur * 5, 950, 0.085, 'triangle', 0);
       }
     } else if (track.synthPreset === 'neon_rush') {
       // Peak-Time Techno (132 BPM, G Minor - 6A)
-      if (isQuarter) triggerKick(ctx, comp, t, 195, 44, 0.3, 0.84);
-      // Relentless 16th-note techno hats + offbeat open hat
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.18, 0.08);
-      triggerHat(ctx, comp, noiseBuf, t, false, stepInBar % 2 === 1 ? 0.08 : 0.04, -0.15);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.25);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 195, 44, 0.3, 0.84);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.18, 0.08);
+      triggerHat(ctx, hatsBus, noiseBuf, t, false, stepInBar % 2 === 1 ? 0.08 : 0.04, -0.15);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.25);
 
-      // Industrial rolling sub rumble (Gm - 6A)
       if (stepInBar % 4 !== 0) {
-        const note = bar % 4 === 3 ? 34 : 31; // G1 / Bb1
-        triggerBassNote(ctx, comp, t, note, stepDur * 0.9, 'sawtooth', 320 + phraseProg * 420, 5.0, 0.36);
+        const note = bar % 4 === 3 ? 34 : 31;
+        triggerBassNote(ctx, bassBus, t, note, stepDur * 0.9, 'sawtooth', 320 + phraseProg * 420, 5.0, 0.36);
       }
-      // Hypnotic dark techno stab
       if (stepInBar === 2 || stepInBar === 6 || (bar % 2 === 1 && stepInBar === 14)) {
         triggerChordStab(
           ctx,
-          comp,
+          synthBus,
           t,
           [55, 58, 62, 67],
           stepDur * 1.8,
           1200 + phraseProg * 1600,
-          0.11,
+          0.12,
           'sawtooth',
           stepInBar === 6 ? -0.3 : 0.3
         );
       }
     } else if (track.synthPreset === 'midnight_808') {
       // Lo-Fi / Boom-Bap Hip-Hop (96 BPM, A Minor - 8A)
-      // Classic hip-hop kick placement + snare on 2 & 4
       if (stepInBar === 0 || stepInBar === 7 || stepInBar === 10) {
-        triggerKick(ctx, comp, t, 130, 42, 0.42, 0.78);
+        triggerKick(ctx, drumsBus, t, 130, 42, 0.42, 0.78);
       }
       if (stepInBar === 4 || stepInBar === 12) {
-        triggerClap(ctx, comp, noiseBuf, t, 0.28);
+        triggerClap(ctx, drumsBus, noiseBuf, t, 0.28);
       }
       if (stepInBar % 2 === 0) {
-        triggerHat(ctx, comp, noiseBuf, t, stepInBar === 14, 0.09, stepInBar % 4 === 0 ? -0.15 : 0.15);
+        triggerHat(ctx, hatsBus, noiseBuf, t, stepInBar === 14, 0.09, stepInBar % 4 === 0 ? -0.15 : 0.15);
       }
 
-      // Warm deep 808 bassline
-      const roots = [33, 33, 29, 31]; // A1, A1, F1, G1
+      const roots = [33, 33, 29, 31];
       const r = roots[bar % 4];
       if (stepInBar === 0 || stepInBar === 10) {
-        triggerBassNote(ctx, comp, t, r, stepDur * 5.2, 'sine', 220, 1.0, 0.48);
+        triggerBassNote(ctx, bassBus, t, r, stepDur * 5.2, 'sine', 220, 1.0, 0.48);
       }
 
-      // Dusty jazzy electric piano chords
       const jazzChords = [
         [57, 60, 64, 67, 71],
         [57, 60, 64, 67, 71],
@@ -524,29 +509,26 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
         [55, 59, 62, 65, 69]
       ];
       if (stepInBar === 0 || stepInBar === 9) {
-        triggerChordStab(ctx, comp, t, jazzChords[bar % 4], stepDur * 5.8, 1050, 0.12, 'triangle', stepInBar === 0 ? -0.18 : 0.18);
+        triggerChordStab(ctx, synthBus, t, jazzChords[bar % 4], stepDur * 5.8, 1050, 0.13, 'triangle', stepInBar === 0 ? -0.18 : 0.18);
       }
     } else if (track.synthPreset === 'concrete_jungle') {
       // Liquid Drum & Bass (172 BPM, D Minor - 7A)
-      // Two-step DnB breakbeat: kick on 0 & 10, punchy snare on 4 & 12
       if (stepInBar === 0 || stepInBar === 10) {
-        triggerKick(ctx, comp, t, 175, 50, 0.22, 0.78);
+        triggerKick(ctx, drumsBus, t, 175, 50, 0.22, 0.78);
       }
       if (stepInBar === 4 || stepInBar === 12) {
-        triggerClap(ctx, comp, noiseBuf, t, 0.3);
+        triggerClap(ctx, drumsBus, noiseBuf, t, 0.3);
       }
       if (stepInBar % 2 === 0) {
-        triggerHat(ctx, comp, noiseBuf, t, stepInBar === 6 || stepInBar === 14, 0.11, stepInBar % 4 === 0 ? -0.18 : 0.18);
+        triggerHat(ctx, hatsBus, noiseBuf, t, stepInBar === 6 || stepInBar === 14, 0.11, stepInBar % 4 === 0 ? -0.18 : 0.18);
       }
 
-      // Smooth Liquid Reese sub bass (Dm -> Bb -> C -> Am)
       const dnbRoots = [38, 34, 36, 33];
       const r = dnbRoots[bar % 4];
       if (stepInBar === 0 || stepInBar === 8) {
-        triggerBassNote(ctx, comp, t, r, stepDur * 7.2, 'sawtooth', 360 + phraseProg * 260, 2.4, 0.38);
+        triggerBassNote(ctx, bassBus, t, r, stepDur * 7.2, 'sawtooth', 360 + phraseProg * 260, 2.4, 0.38);
       }
 
-      // Floating liquid DnB minor-9th pad
       const dnbChords = [
         [62, 65, 69, 72, 76],
         [58, 62, 65, 69, 72],
@@ -554,25 +536,23 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
         [57, 60, 64, 67, 71]
       ];
       if (stepInBar === 0) {
-        triggerChordStab(ctx, comp, t, dnbChords[bar % 4], beatDur * 3.8, 1300 + phraseProg * 700, 0.09, 'triangle', 0);
+        triggerChordStab(ctx, synthBus, t, dnbChords[bar % 4], beatDur * 3.8, 1300 + phraseProg * 700, 0.1, 'triangle', 0);
       }
     } else {
       // Daybreak Horizon — Progressive House (125 BPM, E Minor - 9A)
-      if (isQuarter) triggerKick(ctx, comp, t, 160, 47, 0.29, 0.76);
-      if (stepInBar % 4 === 2) triggerHat(ctx, comp, noiseBuf, t, true, 0.16, 0.12);
-      if (stepInBar % 2 === 1) triggerHat(ctx, comp, noiseBuf, t, false, 0.06, -0.12);
-      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, comp, noiseBuf, t, 0.21);
+      if (isQuarter) triggerKick(ctx, drumsBus, t, 160, 47, 0.29, 0.76);
+      if (stepInBar % 4 === 2) triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.16, 0.12);
+      if (stepInBar % 2 === 1) triggerHat(ctx, hatsBus, noiseBuf, t, false, 0.06, -0.12);
+      if (stepInBar === 4 || stepInBar === 12) triggerClap(ctx, drumsBus, noiseBuf, t, 0.21);
 
-      // Pumping progressive bassline
-      const progRoots = [40, 36, 38, 43]; // E2, C2, D2, G2
+      const progRoots = [40, 36, 38, 43];
       const r = progRoots[bar % 4] - 12;
       if (stepInBar % 2 === 0 && stepInBar % 4 !== 0) {
-        triggerBassNote(ctx, comp, t, r, stepDur * 1.6, 'sawtooth', 460 + phraseProg * 340, 2.8, 0.36);
+        triggerBassNote(ctx, bassBus, t, r, stepDur * 1.6, 'sawtooth', 460 + phraseProg * 340, 2.8, 0.36);
       } else if (stepInBar === 0) {
-        triggerBassNote(ctx, comp, t, r, stepDur * 1.4, 'sine', 240, 1.0, 0.32);
+        triggerBassNote(ctx, bassBus, t, r, stepDur * 1.4, 'sine', 240, 1.0, 0.32);
       }
 
-      // Bright progressive plucks
       const progChords = [
         [64, 67, 71, 76],
         [60, 64, 67, 72],
@@ -582,16 +562,16 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
       const chord = progChords[bar % 4];
       if (stepInBar % 2 === 0) {
         const note = chord[(stepInBar / 2) % chord.length];
-        triggerPluck(ctx, comp, t, note, stepDur * 1.8, 1600 + phraseProg * 1400, 0.085, (stepInBar % 4 === 0 ? -0.25 : 0.25));
+        triggerPluck(ctx, synthBus, t, note, stepDur * 1.8, 1600 + phraseProg * 1400, 0.095, stepInBar % 4 === 0 ? -0.25 : 0.25);
       }
       if (stepInBar === 0) {
-        triggerChordStab(ctx, comp, t, chord, beatDur * 3.5, 1200 + phraseProg * 700, 0.085, 'triangle', 0);
+        triggerChordStab(ctx, synthBus, t, chord, beatDur * 3.5, 1200 + phraseProg * 700, 0.095, 'triangle', 0);
       }
     }
 
     // Subtle open-hat lift on last beat of bar 8 & bar 16 for clear phrase cues
     if ((bar === 7 || bar === 15) && stepInBar === 14) {
-      triggerHat(ctx, comp, noiseBuf, t, true, 0.14, 0);
+      triggerHat(ctx, hatsBus, noiseBuf, t, true, 0.14, 0);
     }
   }
 
@@ -600,11 +580,14 @@ export async function synthesizeTrackBuffer(track: TrackMeta): Promise<AudioBuff
 
 /**
  * Computes a 3-band spectral envelope (Low / Mid / High) directly from PCM samples
- * using simple single-pole IIR filters so waveforms display authentic DJ frequency color bands.
+ * supporting 1ch, 2ch stereo, and 4ch discrete stem buffers.
  */
 export function analyzeWaveform(buffer: AudioBuffer, bins = 640): WaveformData {
-  const ch0 = buffer.getChannelData(0);
-  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
+  const numCh = buffer.numberOfChannels;
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < numCh; c++) channels.push(buffer.getChannelData(c));
+  const normFactor = numCh >= 4 ? 0.55 : 1 / numCh;
+
   const totalSamples = buffer.length;
   const samplesPerBin = Math.max(1, Math.floor(totalSamples / bins));
 
@@ -631,7 +614,10 @@ export function analyzeWaveform(buffer: AudioBuffer, bins = 640): WaveformData {
     let maxH = 0;
 
     for (let i = start; i < end; i += stride) {
-      const s = 0.5 * (ch0[i] + ch1[i]);
+      let s = 0;
+      for (let c = 0; c < numCh; c++) s += channels[c][i];
+      s *= normFactor;
+
       lpLow += alphaLow * (s - lpLow);
       lpHigh += alphaHigh * (s - lpHigh);
       const bandLow = lpLow;

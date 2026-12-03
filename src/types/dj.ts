@@ -2,6 +2,22 @@ export type DeckId = 'A' | 'B';
 
 export type AppMode = 'academy' | 'sandbox';
 
+export type StemName = 'drums' | 'bass' | 'synth' | 'hats';
+
+export type StemState = Record<StemName, boolean>;
+
+export type CrossfaderCurve = 'blend' | 'cut';
+
+export type CueMixMode = 'stereo' | 'split';
+
+export type SequencerTrackId = 'kick' | 'clap' | 'hat' | 'rim';
+
+export interface SequencerState {
+  playing: boolean;
+  volume: number;
+  steps: Record<SequencerTrackId, boolean[]>;
+}
+
 export interface TrackMeta {
   id: string;
   title: string;
@@ -101,15 +117,31 @@ export interface DeckState {
   filter: number;
   /** Channel fader volume (0 to 1) */
   volume: number;
+  /** Live 4-stem active toggles (true = audible, false = muted) */
+  stems: StemState;
+  /** Slip mode keeps background playhead advancing while looping */
+  slipMode: boolean;
+  /** Semitone pitch/key shift (-2 to +2) */
+  keyShift: number;
+  /** Pre-Fader Listen headphone cue toggle */
+  cuePfl: boolean;
+  /** True during vinyl motor brake deceleration */
+  isBraking: boolean;
 }
 
 export interface MixerState {
   /** Crossfader position: 0 = full Deck A, 0.5 = center blend, 1 = full Deck B */
   crossfader: number;
+  /** Crossfader response curve */
+  crossfaderCurve: CrossfaderCurve;
   /** Master output volume: 0 to 1 */
   masterVolume: number;
   /** Master mute toggle */
   masterMuted: boolean;
+  /** Stereo normal vs Split Cue (Master Left / PFL Cue Right) */
+  cueMix: CueMixMode;
+  /** True when 1-tap auto-crossfade is running */
+  autoFadeActive: boolean;
 }
 
 export interface LiveDeckTelemetry {
@@ -132,7 +164,43 @@ export interface LiveTelemetry {
   /** Normalized phase difference between Deck A and Deck B beats: -0.5 to +0.5 (0 = perfectly locked) */
   phaseOffset: number;
   phaseErrorPct: number; // 0% to 100%
+  /** Active step index (0..7) of the live beat-synced drum sequencer, or -1 if stopped */
+  sequencerStep: number;
 }
+
+export interface GigReport {
+  grade: 'S' | 'A' | 'B' | 'C';
+  overall: number;
+  bpmScore: number;
+  phaseScore: number;
+  bassClarityScore: number;
+  harmonicScore: number;
+  transitionArcScore: number;
+  summary: string;
+}
+
+export type MidiActionId =
+  | 'playA'
+  | 'playB'
+  | 'crossfader'
+  | 'tempoA'
+  | 'tempoB'
+  | 'eqLowA'
+  | 'eqMidA'
+  | 'eqHighA'
+  | 'eqLowB'
+  | 'eqMidB'
+  | 'eqHighB'
+  | 'filterA'
+  | 'filterB';
+
+export interface MidiBinding {
+  type: 'cc' | 'note';
+  channel: number;
+  code: number;
+}
+
+export type MidiMapping = Partial<Record<MidiActionId, MidiBinding>>;
 
 export interface StepEvaluation {
   completed: boolean;

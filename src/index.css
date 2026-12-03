@@ -132,3 +132,10 @@ input[type="range"].dj-fader-h::-moz-range-thumb {
   }
 }
 
+@media (max-width: 1279px) and (orientation: landscape) and (max-height: 540px) {
+  .phone-landscape-hide {
+    display: none !important;
+  }
+}
+
+

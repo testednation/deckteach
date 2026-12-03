@@ -238,5 +238,103 @@ export const INFOTIPS: Record<string, InfotipData> = {
     shortcut: 'Rec / Stop / Download',
     summary: 'Records your live dual-deck mix, EQ moves, Beat FX, and sampler triggers directly from the Master output for instant playback and download.',
     proTip: 'Listen back to your own transitions critically — it is the single fastest way to sharpen your beatmatching and phrasing.'
+  },
+  stemsA: {
+    id: 'stemsA',
+    title: 'Deck A Live 4-Stem Separation',
+    shortcut: 'Click Mute · Shift+Click Solo',
+    summary: 'Isolate or mute Drums, Bass, Synth, and Hi-Hats in real time to create live mashups, acapella drops, and clean blends.',
+    proTip: 'Mute Bass & Drums on the incoming track while keeping its Synth active to layer a melody over Deck B’s rhythm.'
+  },
+  stemsB: {
+    id: 'stemsB',
+    title: 'Deck B Live 4-Stem Separation',
+    shortcut: 'Click Mute · Shift+Click Solo',
+    summary: 'Mute or solo individual instrument stems (Drums, Bass, Synth, Hats) on Deck B without stopping the groove.',
+    proTip: 'Solo Synth on Deck B during a breakdown, then bring Drums & Bass back in together on Beat 1 for massive impact.'
+  },
+  slipA: {
+    id: 'slipA',
+    title: 'Deck A Slip Mode',
+    shortcut: 'Toggle Slip',
+    summary: 'Keeps an invisible background playhead advancing while you hold tight loops — exiting jumps right back into the phrase.',
+    proTip: 'Engage Slip Mode before triggering a 1-beat or 2-beat tension roll so you never lose your 8-bar club phrasing.'
+  },
+  slipB: {
+    id: 'slipB',
+    title: 'Deck B Slip Mode',
+    shortcut: 'Toggle Slip',
+    summary: 'Preserves Deck B’s original phrase timeline behind the scenes during loops, snapping seamlessly back into time on exit.',
+    proTip: 'Great for stutters and build-ups that land right on the drop without knocking Deck B out of phrase with Deck A.'
+  },
+  brakeA: {
+    id: 'brakeA',
+    title: 'Deck A Vinyl Brake Stop',
+    shortcut: 'Tap Brake',
+    summary: 'Simulates cutting power to a direct-drive turntable motor — smoothly spinning the platter and audio down to a full halt.',
+    proTip: 'Use Vinyl Brake right as you cut sharply to Deck B for a dramatic genre jump or hip-hop transition.'
+  },
+  brakeB: {
+    id: 'brakeB',
+    title: 'Deck B Vinyl Brake Stop',
+    shortcut: 'Tap Brake',
+    summary: 'Performs a 0.85-second turntable power-off deceleration on Deck B, pitching the audio smoothly down to silence.',
+    proTip: 'Pair Vinyl Brake with a 1-shot Sub Drop or Airhorn on Deck A for an authentic live club rewind feel.'
+  },
+  keyShiftA: {
+    id: 'keyShiftA',
+    title: 'Deck A Harmonic Key Shift',
+    shortcut: '−2 to +2 Semitones',
+    summary: 'Shifts Deck A’s musical pitch up or down by semitones and automatically updates its Camelot Key on the waveform overlay.',
+    proTip: 'Shift by ±1 semitone (+7/−7 on the Camelot Wheel) to turn a clashing key pair into a silky harmonic lock.'
+  },
+  keyShiftB: {
+    id: 'keyShiftB',
+    title: 'Deck B Harmonic Key Shift',
+    shortcut: '−2 to +2 Semitones',
+    summary: 'Transposes Deck B’s musical key in semitone steps while displaying the live shifted Camelot code for harmonic mixing.',
+    proTip: 'Watch the right-edge Harmonic badge turn green ("HARMONIC" or "KEY LOCK") as you dial in a matching key.'
+  },
+  splitCue: {
+    id: 'splitCue',
+    title: 'PFL Cue & Stereo Split Headphone Mode',
+    shortcut: 'Stereo / Split · Cue A / B',
+    summary: 'Routes the Master crowd mix into your Left ear and any Cued PFL deck into your Right ear — just like real club DJ headphones.',
+    proTip: 'Put on headphones, switch to Split Cue, and cue the silent incoming deck to beatmatch it privately before fading in.'
+  },
+  crossfaderCurve: {
+    id: 'crossfaderCurve',
+    title: 'Crossfader Curve & Auto-Fade',
+    shortcut: 'Blend / Cut · Auto A↔B',
+    summary: 'Switch between smooth Equal-Power Blend for long club mixes and razor-sharp Cut for quick hip-hop drops, or trigger a 4s Auto-Fade.',
+    proTip: 'Use Blend for house/techno 8-bar overlaps and Cut when slamming directly into a new tempo or drum break.'
+  },
+  blindMode: {
+    id: 'blindMode',
+    title: 'Blind Ear-Training Mode',
+    shortcut: 'Blind · Hold Peek',
+    summary: 'Masks BPM numbers, phase bars, and waveforms so you can train your ears to hear beat drift and lock tempos like a pro.',
+    proTip: 'Hold Peek anytime to verify how close your ear got — you will be amazed how fast your rhythmic intuition sharpens.'
+  },
+  stepSequencer: {
+    id: 'stepSequencer',
+    title: '8-Step Beat-Synced Drum Sequencer',
+    shortcut: 'Tap Grid · Presets',
+    summary: 'Program live Kick, Clap, Hi-Hat, and Rimshot patterns synced automatically to your active deck’s BPM.',
+    proTip: 'Use the drum sequencer to bridge awkward transitions or add fresh percussion energy under stripped-back breakdowns.'
+  },
+  gigMode: {
+    id: 'gigMode',
+    title: 'Gig Mode Live Transition Grader & Drills',
+    shortcut: '60s Gig · Timed Drills',
+    summary: 'Evaluates your live mix in real time across BPM tightness, beat phase, bass-clash clarity, harmonic match, and crossfader arc.',
+    proTip: 'Aim for an S or A grade by keeping both decks locked near center while cutting the outgoing Low EQ cleanly.'
+  },
+  midiControl: {
+    id: 'midiControl',
+    title: 'USB / Web MIDI Controller Bridge',
+    shortcut: 'Connect · Click Learn',
+    summary: 'Connect real USB DJ controllers or MIDI knob boxes via Web MIDI and map any physical fader or button with one-click MIDI Learn.',
+    proTip: 'Click Learn next to Crossfader or Low EQ, then wiggle any knob or slider on your MIDI hardware to bind it instantly.'
   }
 };
