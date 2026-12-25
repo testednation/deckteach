@@ -1,3 +1,5 @@
+<p align="left"><img src="assets/icon.png" width="96" alt="deckteach icon"></p>
+
 # Deckcraft (deckteach)
 
 An interactive zero-to-hero DJ academy and dual-deck mixing studio that
@@ -32,3 +34,5 @@ npm run lint
 ```
 
 Built with React, TypeScript, Vite, and Tailwind CSS.
+
+**Mirrors:** [GitHub](https://github.com/testednation/deckteach) · [GitLab](https://gitlab.com/ibay770/deckteach) · [GitFlic](https://gitflic.ru/project/ibay770/deckteach)
